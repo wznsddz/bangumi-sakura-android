@@ -3,6 +3,7 @@ package com.sakura.bangumi
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Bundle
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -72,7 +73,9 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
         }
 
-        val apiClient = BangumiApiClient(config)
+        val apiClient = BangumiApiClient(config) { url ->
+            CookieManager.getInstance().getCookie(url) ?: ""
+        }
         bridge = AndroidBridge(this, webView, config, apiClient)
         webView.addJavascriptInterface(bridge, "AndroidBridge")
 

@@ -18,7 +18,8 @@ class BangumiApiException(
 ) : Exception(message)
 
 class BangumiApiClient(
-    private val config: AppConfig
+    private val config: AppConfig,
+    private val cookieProvider: (String) -> String = { "" }
 ) {
     companion object {
         private const val API_V0_BASE = "https://api.bgm.tv"
@@ -52,16 +53,24 @@ class BangumiApiClient(
         url: String,
         jsonBody: String? = null,
         auth: Boolean = true,
-        timeoutSec: Long = 15
+        timeoutSec: Long = 15,
+        useSessionCookie: Boolean = false
     ): Pair<Int, String> {
         val reqBuilder = Request.Builder()
             .url(url)
             .header("User-Agent", config.userAgent)
             .header("Accept", "application/json")
 
-        val token = config.accessToken
-        if (auth && token.isNotEmpty()) {
-            reqBuilder.header("Authorization", "Bearer $token")
+        val sessionCookie = if (useSessionCookie) cookieProvider(url) else ""
+        if (sessionCookie.isNotEmpty()) {
+            reqBuilder.header("Cookie", sessionCookie)
+            reqBuilder.header("Origin", "https://next.bgm.tv")
+            reqBuilder.header("Referer", "https://next.bgm.tv/")
+        } else {
+            val token = config.accessToken
+            if (auth && token.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $token")
+            }
         }
 
         val body = jsonBody?.toRequestBody(JSON_MEDIA)
@@ -95,9 +104,10 @@ class BangumiApiClient(
         method: String,
         url: String,
         jsonBody: String? = null,
-        auth: Boolean = true
+        auth: Boolean = true,
+        useSessionCookie: Boolean = false
     ): Any {
-        val (code, text) = requestRaw(method, url, jsonBody, auth)
+        val (code, text) = requestRaw(method, url, jsonBody, auth, useSessionCookie = useSessionCookie)
         if (code == 204) return JSONObject().put("ok", true)
         if (code >= 400) {
             var msg = "HTTP $code"
@@ -397,14 +407,49 @@ class BangumiApiClient(
         return out
     }
 
+    fun hasNextSessionCookie(): Boolean {
+        val c = cookieProvider("https://next.bgm.tv/")
+        return c.contains("chiiNextSessionID")
+    }
+
     fun getTimelineReplies(timelineId: Long): JSONArray {
         val raw = requestJson("GET", "$API_P1_BASE/timeline/$timelineId/replies", auth = config.accessToken.isNotEmpty())
         return raw as? JSONArray ?: JSONArray()
     }
 
+    fun createTimelineReply(
+        timelineId: Long,
+        content: String,
+        replyTo: Long = 0L,
+        turnstileToken: String
+    ): JSONObject {
+        val useCookie = hasNextSessionCookie()
+        if (!useCookie && config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后才能回复好友动态。", 401)
+        }
+        val payload = JSONObject()
+            .put("content", content)
+            .put("replyTo", replyTo)
+            .put("turnstileToken", turnstileToken)
+            .toString()
+        val url = "$API_P1_BASE/timeline/$timelineId/replies"
+        return try {
+            requestJson("POST", url, payload, auth = true, useSessionCookie = useCookie) as JSONObject
+        } catch (e: BangumiApiException) {
+            if (e.statusCode == 401 || e.statusCode == 403) {
+                throw BangumiApiException(
+                    "回复权限不足或未登录新站会话，请先在「我的 → 登录 Bangumi」登录一次再试。",
+                    e.statusCode
+                )
+            }
+            throw e
+        }
+    }
+
     fun setReaction(targetKind: String, targetId: Long, value: Int?): JSONObject {
-        if (config.accessToken.isEmpty()) {
-            throw BangumiApiException("请先配置 Access Token（或在内置窗口登录后）才能贴表情。", 401)
+        val useCookie = hasNextSessionCookie()
+        if (!useCookie && config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先配置 Access Token 或在「我的 → 登录 Bangumi」登录后才能贴表情。", 401)
         }
         val url = when (targetKind) {
             "timeline" -> "$API_P1_BASE/timeline/$targetId/like"
@@ -414,14 +459,14 @@ class BangumiApiClient(
         }
         return try {
             if (value == null) {
-                requestJson("DELETE", url) as JSONObject
+                requestJson("DELETE", url, auth = true, useSessionCookie = useCookie) as JSONObject
             } else {
-                requestJson("PUT", url, JSONObject().put("value", value).toString()) as JSONObject
+                requestJson("PUT", url, JSONObject().put("value", value).toString(), auth = true, useSessionCookie = useCookie) as JSONObject
             }
         } catch (e: BangumiApiException) {
             if (e.statusCode == 403) {
                 throw BangumiApiException(
-                    "当前 Access Token 缺少社区写入权限（write:topic），请点卡片的「去网页互动」在内置登录窗口贴表情或回复。",
+                    "当前 Token 缺少贴表情权限，请在「我的 → 登录 Bangumi」登录一次即可直接原生贴表情！",
                     403
                 )
             }
@@ -523,7 +568,7 @@ class BangumiApiClient(
             .put("replies", item.optInt("replies", 0))
             .put("reactions", normalizeReactions(item.optJSONArray("reactions")))
             .put("reaction_target", JSONObject.NULL)
-            .put("can_inline_replies", false)
+            .put("can_inline_replies", itemId > 0L)
             .put("source", item.optJSONObject("source")?.optString("name", "") ?: "")
             .put(
                 "user",
@@ -556,14 +601,18 @@ class BangumiApiClient(
                         val entry = subjList.optJSONObject(i) ?: continue
                         val subj = entry.optJSONObject("subject") ?: JSONObject()
                         val imgs = subj.optJSONObject("images")
+                        val rating = subj.optJSONObject("rating")
                         cards.put(
                             JSONObject()
                                 .put("id", subj.optInt("id", 0))
                                 .put("name", subj.optString("nameCN").ifEmpty { subj.optString("name") })
                                 .put("name_orig", subj.optString("name"))
                                 .put("type", subj.optInt("type", 0))
+                                .put("info", subj.optString("info", ""))
                                 .put("cover", imgs?.optString("common")?.ifEmpty { imgs.optString("medium") } ?: "")
-                                .put("score", subj.optJSONObject("rating")?.optDouble("score", 0.0) ?: 0.0)
+                                .put("score", rating?.optDouble("score", 0.0) ?: 0.0)
+                                .put("rank", rating?.optInt("rank", 0) ?: 0)
+                                .put("rating_total", rating?.optInt("total", 0) ?: 0)
                         )
                         val c = entry.optString("comment", "")
                         if (c.isNotEmpty()) comments.add(c)

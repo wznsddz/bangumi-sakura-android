@@ -240,6 +240,22 @@ class AndroidBridge(
                 api.getTimelineReplies(tid)
             }
 
+            "create_timeline_reply" -> {
+                val tid = optNullableLong(args, 0) ?: throw BangumiApiException("缺少动态 ID", 400)
+                val content = (optNullableString(args, 1) ?: "").trim()
+                val replyTo = optNullableLong(args, 2) ?: 0L
+                if (content.isEmpty()) throw BangumiApiException("回复内容不能为空", 400)
+                if (!api.hasNextSessionCookie() && config.accessToken.isEmpty()) {
+                    throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后再回复好友动态。", 401)
+                }
+                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark")
+                if (token.isNullOrBlank()) {
+                    JSONObject().put("cancelled", true)
+                } else {
+                    api.createTimelineReply(tid, content, replyTo, token)
+                }
+            }
+
             "set_reaction" -> {
                 val kind = optNullableString(args, 0) ?: ""
                 val id = optNullableLong(args, 1) ?: 0L

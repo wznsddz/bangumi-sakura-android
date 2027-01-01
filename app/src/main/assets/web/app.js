@@ -78,6 +78,9 @@ const state = {
     items: [],
     repliesById: {},
     expandedReplies: {},
+    replyDrafts: {},
+    replyToById: {},
+    submittingId: null,
     openPickerKey: null,
     lastId: null,
     hasMore: false,
@@ -204,8 +207,10 @@ function switchTab(tab) {
   document.querySelectorAll(".tab-view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
   document.getElementById("main-scroll").scrollTop = 0;
 
-  if (tab === "collections" && !state.collections.items.length) loadCollections(true);
-  else if (tab === "calendar") loadCalendar();
+  if (tab === "collections") {
+    if (!state.collections.items.length) loadCollections(true);
+    else renderCollections();
+  } else if (tab === "calendar") loadCalendar();
   else if (tab === "timeline" && !state.timeline.items.length) loadTimeline(true);
   else if (tab === "settings") renderSettings();
 }
@@ -568,14 +573,22 @@ function renderCalendar() {
   container.innerHTML = items
     .map((s) => {
       const name = s.name_cn || s.name || "";
+      const cover = (s.images && (s.images.grid || s.images.small || s.images.common || s.images.medium)) || "";
       const score = (s.rating && s.rating.score) || 0;
-      const lead = score ? `★ ${Number(score).toFixed(1)}` : (s.air_date || "").slice(5) || "新番";
+      const lead = score ? `★ ${Number(score).toFixed(1)}` : "暂无评分";
+      const dateTag = s.air_date ? s.air_date.slice(5) : "";
       const isWatch = watchingIds.has(s.id);
       return `
         <div class="cal-row" onclick="openDetailSheet(${s.id})">
-          <span class="cal-lead">${esc(lead)}</span>
-          <span class="cal-name">${esc(name)}</span>
-          <span class="badge-pill ${isWatch ? "ok" : ""}">${isWatch ? "在看" : "新番"}</span>
+          ${cover ? `<img class="cal-thumb" src="${esc(cover)}" alt="" loading="lazy" />` : `<div class="cal-thumb"></div>`}
+          <div class="cal-info">
+            <div class="cal-name">${esc(name)}</div>
+            <div class="cal-subline">
+              <span class="cal-lead">${esc(lead)}</span>
+              ${dateTag ? `<span>首播 ${esc(dateTag)}</span>` : ""}
+              ${isWatch ? `<span class="badge-pill ok">在看</span>` : ""}
+            </div>
+          </div>
           <button class="cal-star ${isWatch ? "starred" : ""}" onclick="event.stopPropagation(); quickCollectFromCal(${s.id})">${isWatch ? "★" : "☆"}</button>
         </div>
       `;
@@ -721,6 +734,63 @@ async function toggleTlReplies(tid, refresh = false) {
   renderTimeline();
 }
 
+function renderFiveStars(rate10) {
+  if (!rate10 || rate10 <= 0) return "";
+  const filled = Math.max(1, Math.min(5, Math.round(Number(rate10) / 2)));
+  return `<span class="tl-stars">${"★".repeat(filled)}<span class="tl-stars-dim">${"★".repeat(5 - filled)}</span></span>`;
+}
+
+function setReplyTo(tid, replyId, nickname) {
+  state.timeline.replyToById[tid] = { id: replyId, nickname };
+  state.timeline.expandedReplies[tid] = true;
+  renderTimeline();
+  const ta = document.getElementById(`tl-textarea-${tid}`);
+  if (ta) ta.focus();
+}
+
+function clearReplyTo(tid) {
+  delete state.timeline.replyToById[tid];
+  renderTimeline();
+}
+
+function closeTlComposer(tid) {
+  state.timeline.expandedReplies[tid] = false;
+  delete state.timeline.replyToById[tid];
+  renderTimeline();
+}
+
+async function submitInlineReply(tid) {
+  const ta = document.getElementById(`tl-textarea-${tid}`);
+  const content = ((ta && ta.value) || state.timeline.replyDrafts[tid] || "").trim();
+  if (!content) {
+    toast("请先输入回复内容", "info");
+    return;
+  }
+  const replyTarget = state.timeline.replyToById[tid];
+  const replyToId = replyTarget ? Number(replyTarget.id) : 0;
+
+  state.timeline.submittingId = tid;
+  renderTimeline();
+  try {
+    const res = await nativeCall("create_timeline_reply", tid, content, replyToId);
+    if (!res.ok) {
+      toast(res.error || "发送回复失败", "error");
+      return;
+    }
+    if (res.data && res.data.cancelled) {
+      toast("已取消发送", "info");
+      return;
+    }
+    state.timeline.replyDrafts[tid] = "";
+    delete state.timeline.replyToById[tid];
+    toast("回复已发送 🌸", "success");
+    await toggleTlReplies(tid, true);
+  } finally {
+    state.timeline.submittingId = null;
+    renderTimeline();
+  }
+}
+
 function renderTimeline() {
   const container = document.getElementById("timeline-container");
   const moreWrap = document.getElementById("timeline-more-wrap");
@@ -732,46 +802,91 @@ function renderTimeline() {
   container.innerHTML = state.timeline.items
     .map((it) => {
       const u = it.user || {};
+      const firstSub = (it.subjects || [])[0] || null;
+      const headSubjectTitle = firstSub
+        ? ` <span class="tl-user-link" onclick="openDetailSheet(${firstSub.id})">${esc(firstSub.name_orig || firstSub.name)}</span>`
+        : "";
+
+      const commentHtml =
+        it.text || it.rate
+          ? `<div class="tl-comment-bubble">${renderFiveStars(it.rate)}${esc(it.text || `${it.rate} 分`)}</div>`
+          : "";
+
       const subs = (it.subjects || [])
-        .map(
-          (s) => `
-            <div class="tl-subject-row" onclick="openDetailSheet(${s.id})">
+        .map((s) => {
+          const rankPart = s.rank ? `#${s.rank} ` : "";
+          const scorePart = s.score ? `★ ${Number(s.score).toFixed(1)}` : "";
+          const totalPart = s.rating_total ? ` (${s.rating_total})` : "";
+          const rankLine = `${rankPart}${scorePart}${totalPart}`.trim();
+          return `
+            <div class="tl-subject-card" onclick="openDetailSheet(${s.id})">
               ${s.cover ? `<img src="${esc(s.cover)}" alt="" loading="lazy" />` : ""}
-              <div>
+              <div class="tl-subject-meta">
                 <div style="font-weight:700;font-size:13.5px;">${esc(s.name)}</div>
-                <div class="muted">${s.score ? `★ ${Number(s.score).toFixed(1)}` : ""}</div>
+                ${s.info ? `<div class="tl-subject-info">${esc(s.info)}</div>` : ""}
+                ${rankLine ? `<div class="tl-subject-rank">${esc(rankLine)}</div>` : ""}
               </div>
             </div>
-          `
-        )
+          `;
+        })
         .join("");
 
       const blog = it.blog
-        ? `<div class="tl-subject-row" onclick="openWeb('${escJs(it.web_url)}', '日志')"><div><strong>📝 ${esc(it.blog.title)}</strong><div class="muted">${esc((it.blog.summary || "").slice(0, 90))}</div></div></div>`
+        ? `<div class="tl-subject-card" onclick="openWeb('${escJs(it.web_url)}', '日志')"><div class="tl-subject-meta"><strong>📝 ${esc(it.blog.title)}</strong><div class="tl-subject-info">${esc((it.blog.summary || "").slice(0, 110))}</div></div></div>`
         : "";
 
       const rt = it.reaction_target;
       const reactHtml = rt ? buildReactionsHtml(it.reactions, rt.kind, rt.id, it.reply_url) : "";
+      const quickHeart = rt
+        ? `<button class="tl-heart-btn" title="点个赞" onclick="doReaction('${escJs(rt.kind)}', ${rt.id}, 0, '${escJs(it.reply_url)}')">♡</button>`
+        : "";
 
+      const isOpen = Boolean(state.timeline.expandedReplies[it.id]);
       let repHtml = "";
-      if (it.can_inline_replies && state.timeline.expandedReplies[it.id]) {
+      if (isOpen) {
         const rs = state.timeline.repliesById[it.id] || { items: [] };
-        const body = rs.loading
+        const repliesListHtml = rs.loading
           ? `<div class="muted">加载回复中...</div>`
           : rs.items.length
           ? rs.items
-              .map(
-                (r) =>
-                  `<div class="tl-reply"><strong>${esc((r.user && (r.user.nickname || r.user.username)) || "用户")}</strong> <span class="muted">${formatTime(r.createdAt)}</span><div>${esc(r.content || "")}</div></div>`
-              )
+              .map((r) => {
+                const rn = (r.user && (r.user.nickname || r.user.username)) || "用户";
+                return `
+                  <div class="tl-reply">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                      <span><strong class="tl-user-link">${esc(rn)}</strong> <span class="muted">${formatTime(r.createdAt)}</span></span>
+                      <button class="tl-meta-action" style="font-size:11.5px;" onclick="setReplyTo(${it.id}, ${r.id}, '${escJs(rn)}')">回复</button>
+                    </div>
+                    <div style="margin-top:3px;">${esc(r.content || "")}</div>
+                  </div>
+                `;
+              })
               .join("")
-          : `<div class="muted">还没有人回复</div>`;
+          : "";
+
+        const draft = state.timeline.replyDrafts[it.id] || "";
+        const replyTarget = state.timeline.replyToById[it.id];
+        const busy = state.timeline.submittingId === it.id;
+
         repHtml = `
           <div class="tl-replies">
-            ${body}
-            <div class="btn-row">
-              <button class="btn-primary btn-xs" onclick="openWeb('${escJs(it.reply_url)}', '回复动态')">✍️ 去回复</button>
-              <button class="btn-outline btn-xs" onclick="toggleTlReplies(${it.id}, true)">↻ 刷新</button>
+            ${repliesListHtml}
+            <div class="tl-composer">
+              ${
+                replyTarget
+                  ? `<div class="tl-reply-target-hint"><span>正在回复 @${esc(replyTarget.nickname)}</span><button class="muted" onclick="clearReplyTo(${it.id})">取消 @</button></div>`
+                  : ""
+              }
+              <textarea
+                id="tl-textarea-${it.id}"
+                placeholder="写下你的回复..."
+                oninput="state.timeline.replyDrafts[${it.id}] = this.value"
+              >${esc(draft)}</textarea>
+              <div class="tl-composer-actions">
+                <button class="btn-pill-sakura" ${busy ? "disabled" : ""} onclick="submitInlineReply(${it.id})">${busy ? "验证发送中..." : "写好了"}</button>
+                <button class="muted" style="font-size:13.5px;padding:6px 8px;" onclick="closeTlComposer(${it.id})">取消</button>
+                <button class="muted" style="margin-left:auto;font-size:12px;" onclick="openWeb('${escJs(it.reply_url)}', '网页查看')">网页版 ↗</button>
+              </div>
             </div>
           </div>
         `;
@@ -779,26 +894,23 @@ function renderTimeline() {
 
       return `
         <article class="tl-card">
-          <div class="tl-head">
-            ${u.avatar ? `<img class="tl-avatar" src="${esc(u.avatar)}" alt="" loading="lazy" />` : `<div class="tl-avatar"></div>`}
-            <div style="flex:1;min-width:0;">
-              <div><strong>${esc(u.nickname)}</strong> <span style="color:var(--sakura-deep);font-weight:600;">${esc(it.action_text)}</span> ${it.rate ? `<span class="badge-pill soft">★ ${it.rate}</span>` : ""}</div>
-              <div class="muted">${formatTime(it.created_at)}${it.source ? ` · ${esc(it.source)}` : ""}</div>
+          ${u.avatar ? `<img class="tl-avatar" src="${esc(u.avatar)}" alt="" loading="lazy" />` : `<div class="tl-avatar"></div>`}
+          <div class="tl-body-col">
+            <div class="tl-head-line">
+              <span class="tl-user-link">${esc(u.nickname)}</span>
+              <span> ${esc(it.action_text)}</span>${headSubjectTitle}
             </div>
+            ${commentHtml}
+            ${subs}
+            ${blog}
+            ${reactHtml}
+            <div class="tl-meta-bar">
+              ${quickHeart}
+              <button class="tl-meta-action" onclick="toggleTlReplies(${it.id})">回复${it.replies ? ` (${it.replies})` : ""}</button>
+              <span>· ${formatTime(it.created_at)}${it.source ? ` · ${esc(it.source)}` : ""}</span>
+            </div>
+            ${repHtml}
           </div>
-          ${it.text ? `<div class="tl-text">${esc(it.text)}</div>` : ""}
-          ${subs}
-          ${blog}
-          ${reactHtml}
-          <div class="btn-row">
-            ${
-              it.can_inline_replies
-                ? `<button class="btn-soft btn-xs" onclick="toggleTlReplies(${it.id})">💬 ${state.timeline.expandedReplies[it.id] ? "收起" : "查看回复"}${it.replies ? ` (${it.replies})` : ""}</button>
-                   <button class="btn-outline btn-xs" onclick="openWeb('${escJs(it.reply_url)}', '回复好友')">✍️ 回复</button>`
-                : `<button class="btn-soft btn-xs" onclick="openWeb('${escJs(it.reply_url)}', '互动')">💬 去网页互动${it.replies ? ` (${it.replies})` : ""}</button>`
-            }
-          </div>
-          ${repHtml}
         </article>
       `;
     })
@@ -1197,7 +1309,7 @@ function bindEvents() {
 
   // Settings
   document.getElementById("btn-get-token").addEventListener("click", () => openWeb("https://next.bgm.tv/demo/access-token", "申请 Access Token"));
-  document.getElementById("btn-open-login").addEventListener("click", () => openWeb("/login", "登录 Bangumi"));
+  document.getElementById("btn-open-login").addEventListener("click", () => openWeb("https://next.bgm.tv/login", "登录 Bangumi"));
   document.getElementById("btn-open-blog").addEventListener("click", () => openWeb("/blog/create", "发表日志"));
   document.getElementById("btn-open-say").addEventListener("click", () => openWeb("/timeline", "发时间线吐槽"));
   document.getElementById("btn-open-space").addEventListener("click", () => {
@@ -1238,6 +1350,7 @@ function bindEvents() {
       state.collections.layout = res.data.default_collection_layout || "board";
       applyTheme(res.data.theme);
       renderSettings();
+      if (state.collections.items.length) renderCollections();
       toast("设置已保存 🌸", "success");
     } else {
       toast(res.error || "保存失败", "error");
