@@ -62,6 +62,8 @@ const state = {
     total: 0,
     items: [],
     airingById: {},
+    airingFailed: {},
+    hydrateSeq: 0,
     layout: "board",
     weekdayFilter: "all",
     loading: false,
@@ -221,8 +223,17 @@ function switchTab(tab) {
   document.getElementById("main-scroll").scrollTop = 0;
 
   if (tab === "collections") {
-    if (!state.collections.items.length) loadCollections(true);
-    else renderCollections();
+    if (!state.collections.items.length) {
+      loadCollections(true);
+    } else {
+      renderCollections();
+      const missing = state.collections.items.filter((it) => {
+        const sid = it.subject_id || (it.subject && it.subject.id);
+        const t = (it.subject && it.subject.type) || state.collections.subjectType;
+        return sid && (t === 2 || t === 6) && !state.collections.airingById[sid] && !state.collections.airingFailed[sid];
+      });
+      if (missing.length) hydrateAiring(missing);
+    }
   } else if (tab === "calendar") loadCalendar();
   else if (tab === "timeline" && !state.timeline.items.length) loadTimeline(true);
   else if (tab === "settings") renderSettings();
@@ -295,13 +306,69 @@ async function loadCollections(reset = true) {
 }
 
 async function hydrateAiring(rows, force = false) {
-  const ids = rows.map((x) => x.subject_id || (x.subject && x.subject.id)).filter(Boolean);
-  if (!ids.length) return;
-  const res = await nativeCall("get_airing_progress_batch", ids, force);
-  if (res.ok && res.data) {
-    Object.entries(res.data).forEach(([k, v]) => { state.collections.airingById[Number(k)] = v; });
-    if (state.activeTab === "collections") renderCollections();
+  const today = getTodayWeekday();
+  const ordered = (rows || [])
+    .map((item) => {
+      const sid = item.subject_id || (item.subject && item.subject.id);
+      const wd = resolveWeekday(item);
+      const rank = wd.day === today ? 0 : wd.day > 0 ? wd.day : 99;
+      return { sid, rank };
+    })
+    .filter((x) => x.sid && (force || !state.collections.airingById[x.sid]))
+    .sort((a, b) => a.rank - b.rank);
+
+  const uniqueIds = [];
+  const seen = new Set();
+  ordered.forEach((x) => {
+    if (!seen.has(x.sid)) {
+      seen.add(x.sid);
+      uniqueIds.push(x.sid);
+      delete state.collections.airingFailed[x.sid];
+    }
+  });
+  if (!uniqueIds.length) return;
+
+  const mySeq = ++state.collections.hydrateSeq;
+  const CHUNK_SIZE = 5;
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    if (state.collections.hydrateSeq !== mySeq) return;
+    const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+    try {
+      const res = await nativeCall("get_airing_progress_batch", chunk, force);
+      if (res.ok && res.data) {
+        chunk.forEach((sid) => {
+          const info = res.data[String(sid)];
+          if (info) {
+            state.collections.airingById[sid] = info;
+            delete state.collections.airingFailed[sid];
+          } else {
+            state.collections.airingFailed[sid] = true;
+          }
+        });
+      } else {
+        chunk.forEach((sid) => { state.collections.airingFailed[sid] = true; });
+      }
+    } catch {
+      chunk.forEach((sid) => { state.collections.airingFailed[sid] = true; });
+    }
+    if (state.activeTab === "collections") {
+      renderCollections();
+    }
   }
+}
+
+async function retrySingleAiring(sid) {
+  delete state.collections.airingFailed[sid];
+  delete state.collections.airingById[sid];
+  renderCollections();
+  const res = await nativeCall("get_airing_progress_batch", [sid], true);
+  if (res.ok && res.data && res.data[String(sid)]) {
+    state.collections.airingById[sid] = res.data[String(sid)];
+  } else {
+    state.collections.airingFailed[sid] = true;
+    toast("加载集数失败，请检查网络后再试", "error");
+  }
+  renderCollections();
 }
 
 function setWdFilter(val) {
@@ -400,7 +467,9 @@ function buildBoardRowHtml(item) {
   let epsHtml = "";
   if (hasEps) {
     if (!air) {
-      epsHtml = `<div class="muted">加载集数格子中...</div>`;
+      epsHtml = state.collections.airingFailed[sid]
+        ? `<button class="tl-meta-action" style="padding:0;font-size:12px;" onclick="retrySingleAiring(${sid})">加载集数失败 · 点此重试 ↻</button>`
+        : `<div class="muted">加载集数格子中...</div>`;
     } else if (!eps.length) {
       epsHtml = `<div class="muted">暂无分集数据</div>`;
     } else {
@@ -1433,6 +1502,7 @@ function bindEvents() {
     if (state.activeTab === "collections") {
       await nativeCall("clear_airing_cache");
       state.collections.airingById = {};
+      state.collections.airingFailed = {};
       loadCollections(true);
     } else if (state.activeTab === "calendar") {
       state.calendar.loaded = false;

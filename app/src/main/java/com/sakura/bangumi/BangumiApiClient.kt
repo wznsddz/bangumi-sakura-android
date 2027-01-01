@@ -342,16 +342,23 @@ class BangumiApiClient(
         val result = JSONObject()
         if (unique.isEmpty()) return result
 
-        val pool = Executors.newFixedThreadPool(6)
+        val pool = Executors.newFixedThreadPool(4)
         try {
             val futures = unique.map { sid ->
                 pool.submit<Pair<Int, JSONObject?>> {
-                    try {
-                        val eps = getUserEpisodes(sid, 100, 0)
-                        sid to summarizeEpisodesAiring(eps.optJSONArray("data") ?: JSONArray())
-                    } catch (_: Exception) {
-                        sid to null
+                    var lastSummary: JSONObject? = null
+                    for (attempt in 0..1) {
+                        try {
+                            val eps = getUserEpisodes(sid, 100, 0)
+                            lastSummary = summarizeEpisodesAiring(eps.optJSONArray("data") ?: JSONArray())
+                            break
+                        } catch (_: Exception) {
+                            if (attempt == 0) {
+                                try { Thread.sleep(250) } catch (_: InterruptedException) {}
+                            }
+                        }
                     }
+                    sid to lastSummary
                 }
             }
             for (f in futures) {
