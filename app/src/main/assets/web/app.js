@@ -93,9 +93,34 @@ const state = {
     open: false,
     subjectId: null,
     bundle: null,
+    extras: null,
+    extrasLoading: false,
+    summaryExpanded: false,
+    tagsExpanded: false,
+    infoboxExpanded: false,
+    ratingExpanded: false,
+    history: [],
     communityTab: "comments",
     communityData: null,
     form: { type: 3, rate: 0, comment: "", tags: "", private: false },
+  },
+  userSheet: {
+    open: false,
+    paused: false,
+    username: "",
+    nickname: "",
+    avatar: "",
+    profile: null,
+    tab: "timeline",
+    colStatus: 3,
+    timeline: [],
+    lastTlId: null,
+    hasMoreTl: false,
+    collections: [],
+    colOffset: 0,
+    colTotal: 0,
+    loading: false,
+    seq: 0,
   },
   epSheetOpen: false,
   composeOpen: false,
@@ -413,6 +438,7 @@ window.handleAndroidBack = function () {
   if (state.quickEdit.open) { closeQuickEditSheet(); return true; }
   if (state.epSheetOpen) { closeEpSheet(); return true; }
   if (state.composeOpen) { closeComposeSheet(); return true; }
+  if (state.userSheet.open) { closeUserSheet(); return true; }
   if (state.detail.open) { closeDetailSheet(); return true; }
   return false;
 };
@@ -1382,13 +1408,15 @@ function renderTimeline() {
           ? rs.items
               .map((r) => {
                 const ru = r.user || {};
+                const runame = String(ru.username || ru.id || "").trim();
                 const rn = ru.nickname || ru.username || "用户";
                 const rav = safeImg((ru.avatar && (ru.avatar.small || ru.avatar.medium)) || "");
+                const uTap = runame ? `onclick="event.stopPropagation(); openUserSheet('${escJs(runame)}', '${escJs(rn)}', '${escJs(rav)}')"` : "";
                 return `
                   <div class="tl-reply">
                     <div class="comm-head">
-                      ${rav ? `<img class="comm-avatar" src="${esc(rav)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="comm-avatar"></div>`}
-                      <strong class="tl-user-link">${esc(rn)}</strong>
+                      ${rav ? `<img class="comm-avatar ${runame ? "user-tap" : ""}" src="${esc(rav)}" referrerpolicy="no-referrer" alt="" loading="lazy" ${uTap} />` : `<div class="comm-avatar ${runame ? "user-tap" : ""}" ${uTap}></div>`}
+                      <strong class="tl-user-link ${runame ? "user-tap" : ""}" ${uTap}>${esc(rn)}</strong>
                       <span class="muted">${formatTime(r.createdAt)}</span>
                       <button class="tl-meta-action" style="margin-left:auto;font-size:11.5px;" onclick="setReplyTo(${it.id}, ${r.id}, '${escJs(rn)}')">回复</button>
                     </div>
@@ -1427,12 +1455,15 @@ function renderTimeline() {
         `;
       }
 
+      const uname = String(u.username || u.id || "").trim();
+      const uav = safeImg(u.avatar || "");
+      const uTap = uname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(uname)}', '${escJs(u.nickname || uname)}', '${escJs(uav)}')"` : "";
       return `
         <article class="tl-card">
-          ${u.avatar ? `<img class="tl-avatar" src="${esc(safeImg(u.avatar))}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="tl-avatar"></div>`}
+          ${uav ? `<img class="tl-avatar ${uname ? "user-tap" : ""}" src="${esc(uav)}" referrerpolicy="no-referrer" alt="" loading="lazy" ${uTap} />` : `<div class="tl-avatar ${uname ? "user-tap" : ""}" ${uTap}></div>`}
           <div class="tl-body-col">
             <div class="tl-head-line">
-              <span class="tl-user-link">${esc(u.nickname)}</span>
+              <span class="tl-user-link ${uname ? "user-tap" : ""}" ${uTap}>${esc(u.nickname)}</span>
               <span> ${esc(it.action_text)}</span>${headSubjectTitle}
             </div>
             ${commentHtml}
@@ -1519,14 +1550,89 @@ async function runSearch(reset = true) {
 }
 
 /* ---- Subject Detail Full Sheet (0ms Optimistic Open + Parallel Load) ---- */
-async function openDetailSheet(sid) {
+function computeRatingStats(rating) {
+  const cntMap = (rating && rating.count) || {};
+  let total = 0;
+  let sum = 0;
+  const bars = [];
+  let maxCount = 0;
+  for (let i = 10; i >= 1; i--) {
+    const n = Number(cntMap[String(i)] || cntMap[i] || 0);
+    total += n;
+    sum += i * n;
+    if (n > maxCount) maxCount = n;
+    bars.push({ score: i, count: n });
+  }
+  if (!total) return null;
+  const mean = sum / total;
+  let varSum = 0;
+  for (const b of bars) {
+    const d = b.score - mean;
+    varSum += b.count * d * d;
+  }
+  const sd = Math.sqrt(varSum / total);
+  let label = "极具争议";
+  if (sd < 0.85) label = "力荐一致";
+  else if (sd < 1.15) label = "较为一致";
+  else if (sd < 1.45) label = "略有分歧";
+  else if (sd < 1.85) label = "分歧较大";
+  return { total, mean, sd, label, bars, maxCount };
+}
+
+function formatInfoboxValue(val) {
+  if (val == null) return "";
+  if (typeof val === "string" || typeof val === "number") return String(val);
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const k = item.k ? `${item.k}: ` : "";
+          return `${k}${item.v ?? ""}`.trim();
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join(" / ");
+  }
+  return "";
+}
+
+function searchByTag(tag) {
+  state.detail.history = [];
+  state.userSheet.paused = false;
+  closeDetailSheet();
+  switchTab("search");
+  const inp = document.getElementById("search-input");
+  if (inp) inp.value = tag;
+  runSearch(true);
+}
+
+async function openDetailSheet(sid, pushHistory = true) {
+  const fromUser = state.userSheet.open;
+  if (pushHistory && state.detail.open && state.detail.subjectId && state.detail.subjectId !== sid) {
+    state.detail.history.push(state.detail.subjectId);
+  }
+  if (fromUser) {
+    if (pushHistory) state.detail.history.push("__USER__");
+    state.userSheet.open = false;
+    hideAnimatedOverlay("user-backdrop", "user-sheet");
+  }
   state.detail.open = true;
   state.detail.subjectId = sid;
   state.detail.communityTab = "comments";
   state.detail.communityData = null;
+  state.detail.extras = null;
+  state.detail.extrasLoading = true;
+  state.detail.summaryExpanded = false;
+  state.detail.tagsExpanded = false;
+  state.detail.infoboxExpanded = false;
+  state.detail.ratingExpanded = false;
 
   haptic("tap");
   showAnimatedOverlay("detail-backdrop", "detail-sheet");
+  const scrollEl = document.getElementById("detail-body");
+  if (scrollEl) scrollEl.scrollTop = 0;
 
   // 1. Instant 0ms render from already-loaded preview + cached episodes
   const preview = findCachedSubjectPreview(sid);
@@ -1562,8 +1668,17 @@ async function openDetailSheet(sid) {
     document.getElementById("detail-body").innerHTML = `<div class="empty-box">加载条目详情中...</div>`;
   }
 
-  // 2. Fire BOTH full bundle (3-way parallel in Kotlin!) AND comments IN PARALLEL!
+  // 2. Fire full bundle + community comments + extras (characters & relations) ALL IN PARALLEL!
   const communityPromise = nativeCall("get_subject_community", sid, "comments", 0);
+  const extrasPromise = nativeCall("get_subject_extras", sid);
+
+  extrasPromise.then((exRes) => {
+    if (!state.detail.open || state.detail.subjectId !== sid) return;
+    state.detail.extrasLoading = false;
+    state.detail.extras = exRes.ok ? (exRes.data || { characters: [], relations: [] }) : { characters: [], relations: [] };
+    renderDetailExtras();
+  });
+
   const bundleRes = await nativeCall("get_subject_bundle", sid, false);
   if (!state.detail.open || state.detail.subjectId !== sid) return;
 
@@ -1572,7 +1687,7 @@ async function openDetailSheet(sid) {
       document.getElementById("detail-body").innerHTML = `
         <div class="empty-box">
           <div style="margin-bottom:10px;">${esc(bundleRes.error || "加载超时")}</div>
-          <button class="btn-primary btn-sm" onclick="openDetailSheet(${sid})">重试加载 ↻</button>
+          <button class="btn-primary btn-sm" onclick="openDetailSheet(${sid}, false)">重试加载 ↻</button>
         </div>
       `;
     } else {
@@ -1621,22 +1736,203 @@ async function openDetailSheet(sid) {
 }
 
 function closeDetailSheet() {
+  if (state.detail.history.length > 0) {
+    const prev = state.detail.history.pop();
+    if (prev === "__USER__") {
+      if (state.detail.history.length > 0 && typeof state.detail.history[state.detail.history.length - 1] === "number") {
+        const underlyingSid = state.detail.history.pop();
+        openDetailSheet(underlyingSid, false);
+      } else {
+        state.detail.open = false;
+        hideAnimatedOverlay("detail-backdrop", "detail-sheet");
+      }
+      state.userSheet.open = true;
+      showAnimatedOverlay("user-backdrop", "user-sheet");
+      return;
+    }
+    openDetailSheet(prev, false);
+    return;
+  }
   state.detail.open = false;
   hideAnimatedOverlay("detail-backdrop", "detail-sheet");
+}
+
+function renderDetailExtras() {
+  const charWrap = document.getElementById("detail-characters-wrap");
+  const relWrap = document.getElementById("detail-relations-wrap");
+  if (!charWrap || !relWrap) return;
+  const sid = state.detail.subjectId;
+
+  if (state.detail.extrasLoading && !state.detail.extras) {
+    charWrap.innerHTML = `<div class="muted">正在加载角色介绍...</div>`;
+    relWrap.innerHTML = `<div class="muted">正在加载关联条目...</div>`;
+    return;
+  }
+
+  const chars = (state.detail.extras && state.detail.extras.characters) || [];
+  const rels = (state.detail.extras && state.detail.extras.relations) || [];
+
+  const charCardEl = document.getElementById("detail-characters-card");
+  if (chars.length) {
+    if (charCardEl) charCardEl.hidden = false;
+    charWrap.innerHTML = `
+      <div class="hscroll-strip">
+        ${chars
+          .slice(0, 24)
+          .map((c) => {
+            const img = safeImg((c.images && (c.images.medium || c.images.grid || c.images.small)) || "");
+            const role = c.relation || "";
+            const isMain = role.includes("主角");
+            const cv = ((c.actors || [])[0] && (c.actors[0].name || "")) || "";
+            return `
+              <div class="char-card" onclick="openWeb('/character/${c.id}', '${escJs(c.name || "角色")}')">
+                ${img ? `<img class="char-img" src="${esc(img)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="char-img"></div>`}
+                <div class="char-name">${esc(c.name || "")}</div>
+                ${role ? `<span class="char-role ${isMain ? "main" : ""}">${esc(role)}</span>` : ""}
+                ${cv ? `<div class="char-cv">CV ${esc(cv)}</div>` : ""}
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  } else if (charCardEl) {
+    charCardEl.hidden = true;
+  }
+
+  const relCardEl = document.getElementById("detail-relations-card");
+  if (rels.length) {
+    if (relCardEl) relCardEl.hidden = false;
+    relWrap.innerHTML = `
+      <div class="hscroll-strip">
+        ${rels
+          .slice(0, 24)
+          .map((r) => {
+            const img = safeImg((r.images && (r.images.common || r.images.medium || r.images.small || r.images.grid)) || "");
+            const name = r.name_cn || r.name || `#${r.id}`;
+            return `
+              <div class="rel-card" onclick="openDetailSheet(${r.id}, true)">
+                <div class="rel-type">${esc(r.relation || "关联")}</div>
+                ${img ? `<img class="rel-cover" src="${esc(img)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="rel-cover"></div>`}
+                <div class="rel-name">${esc(name)}</div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  } else if (relCardEl) {
+    relCardEl.hidden = true;
+  }
 }
 
 function renderDetailSheet() {
   const b = state.detail.bundle;
   if (!b) return;
   const s = b.subject || {};
+  const sid = s.id || state.detail.subjectId;
   const eps = (b.episodes && b.episodes.data) || [];
-  const title = s.name_cn || s.name || `#${s.id}`;
+  const title = s.name_cn || s.name || `#${sid}`;
   document.getElementById("detail-title").textContent = title;
 
   const cover = safeImg((s.images && (s.images.common || s.images.large || s.images.medium)) || "");
   const rating = s.rating || {};
+  const rStats = computeRatingStats(rating);
   const mainEps = eps.filter((x) => ((x.episode || {}).type || 0) === 0);
   const airedCnt = mainEps.filter((x) => epAiringState(x.episode) === "aired").length;
+
+  const rawSummary = (s.summary || "").trim();
+  const isLongSummary = rawSummary.length > 130;
+  const displaySummary = rawSummary
+    ? state.detail.summaryExpanded || !isLongSummary
+      ? rawSummary
+      : rawSummary.slice(0, 130) + "..."
+    : b._loading
+    ? "正在加载完整简介..."
+    : "暂无简介";
+
+  const ratingDistHtml =
+    rStats && state.detail.ratingExpanded
+      ? `
+        <div class="rating-dist">
+          ${rStats.bars
+            .map((bar) => {
+              const pct = rStats.maxCount ? Math.round((bar.count / rStats.maxCount) * 100) : 0;
+              return `
+                <div class="rdist-row">
+                  <span class="rdist-label">${bar.score}分</span>
+                  <div class="rdist-track"><div class="rdist-fill" style="width:${pct}%"></div></div>
+                  <span class="rdist-cnt">${bar.count}</span>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : "";
+
+  const tags = Array.isArray(s.tags) ? s.tags.filter((t) => t && t.name) : [];
+  const visibleTags = state.detail.tagsExpanded ? tags : tags.slice(0, 14);
+  const tagsSectionHtml = tags.length
+    ? `
+      <div class="card-block" style="margin-bottom:0;">
+        <div class="card-block-head">
+          <h3>🏷️ 大家标注为</h3>
+          <span class="muted">共 ${tags.length} 个标签</span>
+        </div>
+        <div class="subject-tag-cloud">
+          ${visibleTags
+            .map(
+              (t) =>
+                `<button class="subject-tag-pill" onclick="searchByTag('${escJs(t.name)}')"><span>${esc(t.name)}</span>${t.count ? `<span class="subject-tag-cnt">${t.count}</span>` : ""}</button>`
+            )
+            .join("")}
+          ${
+            tags.length > 14
+              ? `<button class="subject-tag-pill" style="color:var(--sakura-deep);" onclick="state.detail.tagsExpanded=!state.detail.tagsExpanded; renderDetailSheet();">${state.detail.tagsExpanded ? "收起 ▴" : `更多 +${tags.length - 14}`}</button>`
+              : ""
+          }
+        </div>
+      </div>
+    `
+    : "";
+
+  const infoboxRaw = Array.isArray(s.infobox) ? s.infobox : [];
+  const infoboxItems = infoboxRaw
+    .map((entry) => ({ key: entry && entry.key, val: formatInfoboxValue(entry && entry.value) }))
+    .filter((x) => x.key && x.val);
+  const visibleInfo = state.detail.infoboxExpanded ? infoboxItems : infoboxItems.slice(0, 8);
+  const infoboxSectionHtml = infoboxItems.length
+    ? `
+      <div class="card-block" style="margin-bottom:0;">
+        <div class="card-block-head">
+          <h3>📋 详细信息 / 制作人员</h3>
+          ${
+            infoboxItems.length > 8
+              ? `<button class="link-toggle-btn" style="padding:0;" onclick="state.detail.infoboxExpanded=!state.detail.infoboxExpanded; renderDetailSheet();">${state.detail.infoboxExpanded ? "收起 ▴" : `展开全部 (${infoboxItems.length}) ▾`}</button>`
+              : ""
+          }
+        </div>
+        <div class="infobox-list">
+          ${visibleInfo
+            .map(
+              (row) => `
+                <div class="infobox-row">
+                  <span class="infobox-key">${esc(row.key)}</span>
+                  <span class="infobox-val">${esc(row.val)}</span>
+                </div>
+              `
+            )
+            .join("")}
+        </div>
+        ${
+          infoboxItems.length > 8 && !state.detail.infoboxExpanded
+            ? `<button class="link-toggle-btn" style="margin-top:6px;" onclick="state.detail.infoboxExpanded=true; renderDetailSheet();">查看完整制作人员名单（还有 ${infoboxItems.length - 8} 项）▾</button>`
+            : ""
+        }
+      </div>
+    `
+    : "";
 
   const epsHtml = mainEps
     .map((entry) => {
@@ -1648,26 +1944,44 @@ function renderDetailSheet() {
     .join("");
 
   const statusBtns = [1, 3, 2, 4, 5]
-    .map((st) => `<button class="chip-tab ${state.detail.form.type === st ? "active" : ""}" onclick="state.detail.form.type=${st}; renderDetailSheet(); renderDetailCommunity();">${STATUS_LABELS[st]}</button>`)
+    .map((st) => `<button class="chip-tab ${state.detail.form.type === st ? "active" : ""}" onclick="state.detail.form.type=${st}; renderDetailSheet();">${STATUS_LABELS[st]}</button>`)
     .join("");
 
   const starBtns = Array.from({ length: 10 }, (_, i) => i + 1)
-    .map((n) => `<button class="star-btn ${state.detail.form.rate >= n ? "lit" : ""}" onclick="state.detail.form.rate=(state.detail.form.rate===${n}?0:${n}); renderDetailSheet(); renderDetailCommunity();">★</button>`)
+    .map((n) => `<button class="star-btn ${state.detail.form.rate >= n ? "lit" : ""}" onclick="state.detail.form.rate=(state.detail.form.rate===${n}?0:${n}); renderDetailSheet();">★</button>`)
     .join("");
 
   document.getElementById("detail-body").innerHTML = `
-    <div class="poster-card">
-      ${cover ? `<img class="poster-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" />` : ""}
-      <div class="poster-body">
-        <div class="poster-title">${esc(title)}</div>
-        <div class="muted">${esc(s.name || "")}</div>
-        <div class="btn-row" style="margin-top:4px;">
-          <span class="badge-pill soft">${SUBJECT_TYPE_LABELS[s.type] || "条目"}</span>
-          ${rating.score ? `<span class="badge-pill">★ ${Number(rating.score).toFixed(1)}</span>` : ""}
-          ${rating.rank ? `<span class="badge-pill">#${rating.rank}</span>` : ""}
+    <div class="card-block" style="margin-bottom:0;">
+      <div class="poster-card" style="border:none;padding:0;background:transparent;">
+        ${cover ? `<img class="poster-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" />` : ""}
+        <div class="poster-body">
+          <div class="poster-title">${esc(title)}</div>
+          ${s.name && s.name !== title ? `<div class="muted">${esc(s.name)}</div>` : ""}
+          <div class="btn-row" style="margin-top:4px;">
+            <span class="badge-pill soft">${SUBJECT_TYPE_LABELS[s.type] || "条目"}</span>
+            ${rating.score ? `<span class="badge-pill">★ ${Number(rating.score).toFixed(1)}</span>` : ""}
+            ${rating.rank ? `<span class="badge-pill">#${rating.rank}</span>` : ""}
+            ${rating.total ? `<span class="muted">${rating.total} 人评分</span>` : ""}
+          </div>
+          ${
+            rStats
+              ? `<div class="rating-meta-row">
+                  <span>标准差 ${rStats.sd.toFixed(3)}</span>
+                  <span class="badge-pill ok">${rStats.label}</span>
+                  <button class="link-toggle-btn" style="padding:0;" onclick="state.detail.ratingExpanded=!state.detail.ratingExpanded; renderDetailSheet();">${state.detail.ratingExpanded ? "收起分布 ▴" : "评分分布 ▾"}</button>
+                </div>`
+              : ""
+          }
         </div>
-        <div class="muted" style="margin-top:6px;">${esc((s.summary || (b._loading ? "正在加载完整简介..." : "暂无简介")).slice(0, 160))}</div>
       </div>
+      ${ratingDistHtml}
+      <div class="summary-text">${esc(displaySummary)}</div>
+      ${
+        isLongSummary
+          ? `<button class="link-toggle-btn" onclick="state.detail.summaryExpanded=!state.detail.summaryExpanded; renderDetailSheet();">${state.detail.summaryExpanded ? "收起简介 ▴" : "展开完整简介 ▾"}</button>`
+          : ""
+      }
     </div>
 
     <div class="card-block" style="margin-bottom:0;">
@@ -1675,7 +1989,7 @@ function renderDetailSheet() {
         <h3>📺 点格子${mainEps.length ? `（已更新 ${airedCnt} / ${mainEps.length} 话）` : ""}</h3>
         ${
           b._error || b.episodes_error
-            ? `<button class="tl-meta-action" style="font-size:12px;" onclick="openDetailSheet(${s.id || state.detail.subjectId})">重试加载 ↻</button>`
+            ? `<button class="tl-meta-action" style="font-size:12px;" onclick="openDetailSheet(${sid}, false)">重试加载 ↻</button>`
             : `<span class="muted">轻触切换看过</span>`
         }
       </div>
@@ -1704,6 +2018,26 @@ function renderDetailSheet() {
       </div>
     </div>
 
+    ${tagsSectionHtml}
+
+    <div class="card-block" id="detail-characters-card" style="margin-bottom:0;">
+      <div class="card-block-head">
+        <h3>👥 角色介绍</h3>
+        <button class="link-toggle-btn" style="padding:0;" onclick="openWeb('/subject/${sid}/characters', '全部角色')">更多角色 ↗</button>
+      </div>
+      <div id="detail-characters-wrap"><div class="muted">正在加载角色介绍...</div></div>
+    </div>
+
+    <div class="card-block" id="detail-relations-card" style="margin-bottom:0;">
+      <div class="card-block-head">
+        <h3>🔗 关联条目</h3>
+        <button class="link-toggle-btn" style="padding:0;" onclick="openWeb('/subject/${sid}/relations', '关联条目')">更多关联 ↗</button>
+      </div>
+      <div id="detail-relations-wrap"><div class="muted">正在加载关联条目...</div></div>
+    </div>
+
+    ${infoboxSectionHtml}
+
     <div class="card-block" style="margin-bottom:0;">
       <div class="card-block-head">
         <h3>💬 社区讨论</h3>
@@ -1718,6 +2052,7 @@ function renderDetailSheet() {
       </div>
     </div>
   `;
+  renderDetailExtras();
   if (state.detail.communityData) {
     renderDetailCommunity();
   }
@@ -1796,12 +2131,15 @@ function renderDetailCommunity() {
     list.innerHTML = rows
       .map((c) => {
         const u = c.user || {};
+        const uname = String(u.username || u.id || "").trim();
+        const nick = u.nickname || u.username || "用户";
         const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
+        const uTap = uname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(uname)}', '${escJs(nick)}', '${escJs(av)}')"` : "";
         return `
           <div class="tl-reply">
             <div class="comm-head">
-              ${av ? `<img class="comm-avatar" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="comm-avatar"></div>`}
-              <strong>${esc(u.nickname || u.username || "用户")}</strong>
+              ${av ? `<img class="comm-avatar ${uname ? "user-tap" : ""}" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" ${uTap} />` : `<div class="comm-avatar ${uname ? "user-tap" : ""}" ${uTap}></div>`}
+              <strong class="tl-user-link ${uname ? "user-tap" : ""}" ${uTap}>${esc(nick)}</strong>
               ${c.rate ? `<span class="badge-pill soft">★ ${c.rate}</span>` : ""}
               <span class="muted" style="margin-left:auto;">${formatTime(c.updatedAt)}</span>
             </div>
@@ -1815,14 +2153,17 @@ function renderDetailCommunity() {
     list.innerHTML = rows
       .map((r) => {
         const u = r.user || {};
+        const uname = String(u.username || u.id || "").trim();
+        const nick = u.nickname || u.username || "";
         const e = r.entry || {};
         const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
+        const uTap = uname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(uname)}', '${escJs(nick)}', '${escJs(av)}')"` : "";
         return `
           <div class="tl-reply">
             <div class="comm-head">
-              ${av ? `<img class="comm-avatar" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="comm-avatar"></div>`}
+              ${av ? `<img class="comm-avatar ${uname ? "user-tap" : ""}" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" ${uTap} />` : `<div class="comm-avatar ${uname ? "user-tap" : ""}" ${uTap}></div>`}
               <strong style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.title || "长评")}</strong>
-              <span class="muted">${esc(u.nickname || u.username || "")}</span>
+              <span class="tl-user-link ${uname ? "user-tap" : ""}" style="font-size:12px;" ${uTap}>${esc(nick)}</span>
             </div>
             <div class="muted" style="margin:3px 0 6px;">${esc((e.summary || "").slice(0, 120))}</div>
             <button class="btn-soft btn-xs" onclick="openWeb('/blog/${e.id}', '长评')">💬 阅读全文并评论 (${e.replies || 0})</button>
@@ -1834,15 +2175,18 @@ function renderDetailCommunity() {
     list.innerHTML = rows
       .map((t) => {
         const u = t.creator || {};
+        const uname = String(u.username || u.id || "").trim();
+        const nick = u.nickname || u.username || "";
         const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
+        const uTap = uname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(uname)}', '${escJs(nick)}', '${escJs(av)}')"` : "";
         return `
           <div class="tl-reply">
             <div class="comm-head">
-              ${av ? `<img class="comm-avatar" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="comm-avatar"></div>`}
+              ${av ? `<img class="comm-avatar ${uname ? "user-tap" : ""}" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" ${uTap} />` : `<div class="comm-avatar ${uname ? "user-tap" : ""}" ${uTap}></div>`}
               <strong style="flex:1;min-width:0;">${esc(t.title || "讨论")}</strong>
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
-              <span class="muted">${esc(u.nickname || u.username || "")} · ${formatTime(t.updatedAt || t.createdAt)}</span>
+              <span class="muted"><span class="tl-user-link ${uname ? "user-tap" : ""}" ${uTap}>${esc(nick)}</span> · ${formatTime(t.updatedAt || t.createdAt)}</span>
               <button class="btn-soft btn-xs" onclick="openWeb('/subject/topic/${t.id}', '讨论')">💬 进入回复 (${t.replyCount || 0})</button>
             </div>
           </div>
@@ -1850,6 +2194,270 @@ function renderDetailCommunity() {
       })
       .join("");
   }
+}
+
+/* ---- Native User Profile Sheet ---- */
+async function openUserSheet(username, nickname = "", avatar = "") {
+  const uname = String(username || "").trim();
+  if (!uname) return;
+
+  const seq = ++state.userSheet.seq;
+  state.userSheet.open = true;
+  state.userSheet.paused = false;
+  state.userSheet.username = uname;
+  state.userSheet.nickname = nickname || uname;
+  state.userSheet.avatar = safeImg(avatar || "");
+  state.userSheet.profile = null;
+  state.userSheet.tab = "timeline";
+  state.userSheet.colStatus = 3;
+  state.userSheet.timeline = [];
+  state.userSheet.lastTlId = null;
+  state.userSheet.hasMoreTl = false;
+  state.userSheet.collections = [];
+  state.userSheet.colOffset = 0;
+  state.userSheet.colTotal = 0;
+  state.userSheet.loading = true;
+
+  haptic("tap");
+  document.getElementById("user-sheet-title").textContent = state.userSheet.nickname;
+  showAnimatedOverlay("user-backdrop", "user-sheet");
+  const scrollEl = document.getElementById("user-sheet-body");
+  if (scrollEl) scrollEl.scrollTop = 0;
+  renderUserSheet();
+
+  // Fire profile + initial timeline in parallel
+  const [profRes, tlRes] = await Promise.all([
+    nativeCall("get_user_profile", uname),
+    nativeCall("get_user_timeline", uname, null, 20),
+  ]);
+  if (!state.userSheet.open || state.userSheet.seq !== seq) return;
+
+  if (profRes.ok && profRes.data) {
+    state.userSheet.profile = profRes.data;
+    state.userSheet.nickname = profRes.data.nickname || state.userSheet.nickname;
+    const avObj = profRes.data.avatar || {};
+    state.userSheet.avatar = safeImg(avObj.large || avObj.medium || avObj.small || state.userSheet.avatar);
+    document.getElementById("user-sheet-title").textContent = state.userSheet.nickname;
+  }
+  if (tlRes.ok && Array.isArray(tlRes.data)) {
+    state.userSheet.timeline = tlRes.data;
+    if (tlRes.data.length) state.userSheet.lastTlId = tlRes.data[tlRes.data.length - 1].id;
+    state.userSheet.hasMoreTl = tlRes.data.length >= 10;
+  }
+  state.userSheet.loading = false;
+  renderUserSheet();
+}
+
+function closeUserSheet() {
+  state.userSheet.open = false;
+  state.userSheet.paused = false;
+  hideAnimatedOverlay("user-backdrop", "user-sheet");
+}
+
+async function switchUserSheetTab(tab, colStatus = null) {
+  haptic("tick");
+  state.userSheet.tab = tab;
+  if (colStatus !== null) state.userSheet.colStatus = colStatus;
+  if (tab === "timeline") {
+    if (!state.userSheet.timeline.length) await loadUserSheetMore(true);
+    else renderUserSheet();
+  } else {
+    await loadUserSheetCollections(true);
+  }
+}
+
+async function loadUserSheetMore(reset = false) {
+  const uname = state.userSheet.username;
+  const seq = state.userSheet.seq;
+  if (state.userSheet.loading) return;
+  state.userSheet.loading = true;
+  if (reset) {
+    state.userSheet.timeline = [];
+    state.userSheet.lastTlId = null;
+  }
+  renderUserSheet();
+  try {
+    const res = await nativeCall("get_user_timeline", uname, state.userSheet.lastTlId, 20);
+    if (!state.userSheet.open || state.userSheet.seq !== seq) return;
+    if (res.ok && Array.isArray(res.data)) {
+      state.userSheet.timeline = reset ? res.data : state.userSheet.timeline.concat(res.data);
+      if (res.data.length) state.userSheet.lastTlId = res.data[res.data.length - 1].id;
+      state.userSheet.hasMoreTl = res.data.length >= 10;
+    } else {
+      toast(res.error || "加载动态失败", "error");
+    }
+  } finally {
+    if (state.userSheet.seq === seq) {
+      state.userSheet.loading = false;
+      renderUserSheet();
+    }
+  }
+}
+
+async function loadUserSheetCollections(reset = true) {
+  const uname = state.userSheet.username;
+  const seq = state.userSheet.seq;
+  if (state.userSheet.loading && !reset) return;
+  state.userSheet.loading = true;
+  if (reset) {
+    state.userSheet.collections = [];
+    state.userSheet.colOffset = 0;
+    state.userSheet.colTotal = 0;
+  }
+  renderUserSheet();
+  try {
+    const res = await nativeCall("get_user_collections", uname, null, state.userSheet.colStatus, 20, state.userSheet.colOffset);
+    if (!state.userSheet.open || state.userSheet.seq !== seq) return;
+    if (res.ok && res.data) {
+      const rows = res.data.data || [];
+      state.userSheet.colTotal = res.data.total || rows.length;
+      state.userSheet.collections = reset ? rows : state.userSheet.collections.concat(rows);
+      state.userSheet.colOffset = state.userSheet.collections.length;
+    } else {
+      toast(res.error || "加载用户收藏失败", "error");
+    }
+  } finally {
+    if (state.userSheet.seq === seq) {
+      state.userSheet.loading = false;
+      renderUserSheet();
+    }
+  }
+}
+
+function renderUserSheet() {
+  const u = state.userSheet;
+  const body = document.getElementById("user-sheet-body");
+  if (!body) return;
+  const prof = u.profile || {};
+  const sign = (prof.sign || "").trim();
+
+  let contentHtml = "";
+  if (u.tab === "timeline") {
+    if (u.loading && !u.timeline.length) {
+      contentHtml = `<div class="empty-box">正在加载 Ta 的动态...</div>`;
+    } else if (!u.timeline.length) {
+      contentHtml = `<div class="empty-box">暂无公开动态</div>`;
+    } else {
+      contentHtml = `
+        <div class="timeline-list">
+          ${u.timeline
+            .map((it) => {
+              const firstSub = (it.subjects || [])[0] || null;
+              const headSub = firstSub
+                ? ` <span class="tl-user-link" onclick="openDetailSheet(${firstSub.id})">${esc(firstSub.name_orig || firstSub.name)}</span>`
+                : "";
+              const commentHtml =
+                it.text || it.rate
+                  ? `<div class="tl-comment-bubble">${renderFiveStars(it.rate)}${esc(it.text || `${it.rate} 分`)}</div>`
+                  : "";
+              const subs = (it.subjects || [])
+                .map(
+                  (s) => `
+                    <div class="tl-subject-card" onclick="openDetailSheet(${s.id})">
+                      ${s.cover ? `<img src="${esc(safeImg(s.cover))}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : ""}
+                      <div class="tl-subject-meta">
+                        <div style="font-weight:700;font-size:13.5px;">${esc(s.name)}</div>
+                        ${s.info ? `<div class="tl-subject-info">${esc(s.info)}</div>` : ""}
+                      </div>
+                    </div>
+                  `
+                )
+                .join("");
+              const blog = it.blog
+                ? `<div class="tl-subject-card" onclick="openWeb('${escJs(it.web_url)}', '日志')"><div class="tl-subject-meta"><strong>📝 ${esc(it.blog.title)}</strong><div class="tl-subject-info">${esc((it.blog.summary || "").slice(0, 100))}</div></div></div>`
+                : "";
+              return `
+                <article class="tl-card">
+                  <div class="tl-body-col">
+                    <div class="tl-head-line">
+                      <span class="tl-user-link">${esc(u.nickname)}</span>
+                      <span> ${esc(it.action_text)}</span>${headSub}
+                    </div>
+                    ${commentHtml}
+                    ${subs}
+                    ${blog}
+                    <div class="tl-meta-bar">
+                      <span>${formatTime(it.created_at)}${it.source ? ` · ${esc(it.source)}` : ""}</span>
+                      <button class="tl-meta-action" style="margin-left:auto;" onclick="openWeb('${escJs(it.reply_url)}', '查看动态')">网页查看 ↗</button>
+                    </div>
+                  </div>
+                </article>
+              `;
+            })
+            .join("")}
+        </div>
+        ${u.hasMoreTl ? `<div class="more-wrap"><button class="btn-outline" ${u.loading ? "disabled" : ""} onclick="loadUserSheetMore(false)">${u.loading ? "加载中..." : "加载更早动态"}</button></div>` : ""}
+      `;
+    }
+  } else {
+    const colStatuses = [3, 2, 1, 4, 5];
+    const filterBar = `
+      <div class="chip-scroll-row compact" style="margin-bottom:8px;">
+        ${colStatuses
+          .map(
+            (st) =>
+              `<button class="chip-tab ${u.colStatus === st ? "active" : ""}" onclick="switchUserSheetTab('collections', ${st})">${STATUS_LABELS[st]}</button>`
+          )
+          .join("")}
+        ${u.colTotal ? `<span class="muted" style="margin-left:auto;align-self:center;">共 ${u.colTotal} 部</span>` : ""}
+      </div>
+    `;
+    if (u.loading && !u.collections.length) {
+      contentHtml = `${filterBar}<div class="empty-box">正在加载 Ta 的收藏...</div>`;
+    } else if (!u.collections.length) {
+      contentHtml = `${filterBar}<div class="empty-box">该分类下暂无公开收藏</div>`;
+    } else {
+      contentHtml = `
+        ${filterBar}
+        <div class="timeline-list">
+          ${u.collections
+            .map((c) => {
+              const s = c.subject || {};
+              const sid = c.subject_id || s.id;
+              const name = s.name_cn || s.name || `#${sid}`;
+              const cover = safeImg((s.images && (s.images.common || s.images.medium || s.images.small)) || "");
+              return `
+                <article class="user-col-card" onclick="openDetailSheet(${sid})">
+                  ${cover ? `<img class="user-col-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="user-col-cover"></div>`}
+                  <div class="user-col-body">
+                    <div class="poster-title">${esc(name)}</div>
+                    <div class="btn-row" style="gap:5px;">
+                      <span class="badge-pill soft">${SUBJECT_TYPE_LABELS[s.type] || "条目"}</span>
+                      ${c.rate ? `<span class="badge-pill">★ ${c.rate}</span>` : ""}
+                      ${c.ep_status ? `<span class="muted">进度 ${c.ep_status} 话</span>` : ""}
+                    </div>
+                    ${c.comment ? `<div class="muted" style="color:var(--text-secondary);margin-top:2px;">${esc(c.comment.slice(0, 90))}</div>` : ""}
+                  </div>
+                </article>
+              `;
+            })
+            .join("")}
+        </div>
+        ${u.collections.length < u.colTotal ? `<div class="more-wrap"><button class="btn-outline" ${u.loading ? "disabled" : ""} onclick="loadUserSheetCollections(false)">${u.loading ? "加载中..." : "加载更多"}</button></div>` : ""}
+      `;
+    }
+  }
+
+  body.innerHTML = `
+    <div class="user-hero">
+      ${u.avatar ? `<img class="user-hero-avatar" src="${esc(u.avatar)}" referrerpolicy="no-referrer" alt="" />` : `<div class="user-hero-avatar" style="display:flex;align-items:center;justify-content:center;font-size:24px;">🌸</div>`}
+      <div class="user-hero-meta">
+        <div class="user-hero-name">${esc(u.nickname)}</div>
+        <div class="user-hero-handle">@${esc(u.username)}${prof.id ? ` · UID ${prof.id}` : ""}</div>
+        ${sign ? `<div class="user-hero-sign">${esc(sign)}</div>` : ""}
+      </div>
+    </div>
+
+    <div class="subbar-row" style="margin-bottom:0;">
+      <div class="seg-control">
+        <button class="seg-btn ${u.tab === "timeline" ? "active" : ""}" onclick="switchUserSheetTab('timeline')">动态</button>
+        <button class="seg-btn ${u.tab === "collections" ? "active" : ""}" onclick="switchUserSheetTab('collections', ${u.colStatus})">收藏</button>
+      </div>
+      <button class="btn-soft btn-xs" onclick="openWeb('/user/${escJs(u.username)}', '${escJs(u.nickname)} 的主页')">🌐 网页主页 ↗</button>
+    </div>
+
+    ${contentHtml}
+  `;
 }
 
 /* ---- Settings & Helpers ---- */
@@ -1976,6 +2584,19 @@ function bindEvents() {
   document.getElementById("btn-detail-blog").addEventListener("click", () => openWeb("/blog/create", "写长评日志"));
   document.getElementById("btn-detail-web").addEventListener("click", () => {
     if (state.detail.subjectId) openWeb(`/subject/${state.detail.subjectId}`, "Bangumi 条目页");
+  });
+
+  document.getElementById("btn-user-close").addEventListener("click", closeUserSheet);
+  document.getElementById("user-backdrop").addEventListener("click", closeUserSheet);
+  document.getElementById("btn-user-web").addEventListener("click", () => {
+    if (state.userSheet.username) openWeb(`/user/${state.userSheet.username}`, `${state.userSheet.nickname} 的主页`);
+  });
+  document.getElementById("profile-banner").addEventListener("click", () => {
+    const u = state.settings.cached_user || {};
+    if (state.settings.has_token && u.username) {
+      const av = (u.avatar && (u.avatar.medium || u.avatar.small)) || "";
+      openUserSheet(u.username, u.nickname || u.username, av);
+    }
   });
 
   document.querySelectorAll("#subject-type-row .chip").forEach((b) => {

@@ -204,6 +204,73 @@ class BangumiApiClient(
         return requestJson("GET", "$API_V0_BASE/v0/subjects/$subjectId") as JSONObject
     }
 
+    fun getSubjectCharacters(subjectId: Int): JSONArray {
+        val raw = requestJson("GET", "$API_V0_BASE/v0/subjects/$subjectId/characters", auth = false)
+        val arr = raw as? JSONArray ?: JSONArray()
+        val list = mutableListOf<JSONObject>()
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { list.add(it) }
+        }
+        fun relRank(rel: String): Int = when {
+            rel.contains("主角") -> 0
+            rel.contains("配角") -> 1
+            rel.contains("客串") -> 2
+            else -> 3
+        }
+        list.sortBy { relRank(it.optString("relation", "")) }
+        val sorted = JSONArray()
+        for (c in list) sorted.put(c)
+        return sorted
+    }
+
+    fun getSubjectRelations(subjectId: Int): JSONArray {
+        val raw = requestJson("GET", "$API_V0_BASE/v0/subjects/$subjectId/subjects", auth = false)
+        return raw as? JSONArray ?: JSONArray()
+    }
+
+    fun getSubjectExtrasParallel(subjectId: Int): JSONObject {
+        val charFut = detailPool.submit<JSONArray> {
+            try { withRetry { getSubjectCharacters(subjectId) } }
+            catch (_: Exception) { JSONArray() }
+        }
+        val relFut = detailPool.submit<JSONArray> {
+            try { withRetry { getSubjectRelations(subjectId) } }
+            catch (_: Exception) { JSONArray() }
+        }
+        return JSONObject()
+            .put("characters", charFut.get())
+            .put("relations", relFut.get())
+    }
+
+    fun getUserProfile(username: String): JSONObject {
+        val encoded = java.net.URLEncoder.encode(username.trim(), "UTF-8").replace("+", "%20")
+        return requestJson("GET", "$API_V0_BASE/v0/users/$encoded", auth = config.accessToken.isNotEmpty()) as JSONObject
+    }
+
+    fun getUserTimelineByUsername(
+        username: String,
+        limit: Int = 20,
+        until: Long? = null,
+        fallbackUser: JSONObject? = null
+    ): JSONArray {
+        val encoded = java.net.URLEncoder.encode(username.trim(), "UTF-8").replace("+", "%20")
+        val params = mutableMapOf("limit" to limit.coerceIn(1, 20).toString())
+        if (until != null && until > 0) params["until"] = until.toString()
+        val url = buildUrl("$API_P1_BASE/users/$encoded/timeline", params)
+        val raw = requestJson("GET", url, auth = config.accessToken.isNotEmpty())
+        val arr = when (raw) {
+            is JSONArray -> raw
+            is JSONObject -> raw.optJSONArray("data") ?: JSONArray()
+            else -> JSONArray()
+        }
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val it = arr.optJSONObject(i) ?: continue
+            out.put(normalizeTimelineItem(it, config.domain, fallbackUser))
+        }
+        return out
+    }
+
     fun getUserEpisodes(subjectId: Int, limit: Int = 100, offset: Int = 0): JSONObject {
         if (config.accessToken.isEmpty()) {
             return wrapPublicEpisodes(subjectId, limit, offset)

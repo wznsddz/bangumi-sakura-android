@@ -24,6 +24,8 @@ class AndroidBridge(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val airingCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
     private val bundleCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
+    private val extrasCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
+    private val userCache = ConcurrentHashMap<String, Pair<Long, JSONObject>>()
 
     @JavascriptInterface
     fun haptic(kind: String) {
@@ -221,6 +223,8 @@ class AndroidBridge(
             "clear_airing_cache" -> {
                 airingCache.clear()
                 bundleCache.clear()
+                extrasCache.clear()
+                userCache.clear()
                 JSONObject().put("cleared", true)
             }
 
@@ -248,6 +252,59 @@ class AndroidBridge(
                 val tab = optNullableString(args, 1) ?: "comments"
                 val offset = optNullableInt(args, 2) ?: 0
                 api.getSubjectCommunity(sid, tab, offset)
+            }
+
+            "get_subject_extras" -> {
+                val sid = optNullableInt(args, 0) ?: throw BangumiApiException("缺少条目 ID", 400)
+                val now = System.currentTimeMillis()
+                val cached = extrasCache[sid]
+                if (cached != null && (now - cached.first < 600_000L)) {
+                    cached.second
+                } else {
+                    val extras = api.getSubjectExtrasParallel(sid)
+                    extrasCache[sid] = now to extras
+                    extras
+                }
+            }
+
+            "get_user_profile" -> {
+                val uname = (optNullableString(args, 0) ?: "").trim()
+                if (uname.isEmpty()) throw BangumiApiException("缺少用户名", 400)
+                val now = System.currentTimeMillis()
+                val cached = userCache[uname]
+                if (cached != null && (now - cached.first < 300_000L)) {
+                    cached.second
+                } else {
+                    val profile = api.getUserProfile(uname)
+                    userCache[uname] = now to profile
+                    profile
+                }
+            }
+
+            "get_user_timeline" -> {
+                val uname = (optNullableString(args, 0) ?: "").trim()
+                if (uname.isEmpty()) throw BangumiApiException("缺少用户名", 400)
+                val until = optNullableLong(args, 1)
+                val limit = optNullableInt(args, 2) ?: 20
+                val fallback = userCache[uname]?.second
+                    ?: try {
+                        val p = api.getUserProfile(uname)
+                        userCache[uname] = System.currentTimeMillis() to p
+                        p
+                    } catch (_: Exception) {
+                        JSONObject().put("username", uname).put("nickname", uname)
+                    }
+                api.getUserTimelineByUsername(uname, limit, until, fallback)
+            }
+
+            "get_user_collections" -> {
+                val uname = (optNullableString(args, 0) ?: "").trim()
+                if (uname.isEmpty()) throw BangumiApiException("缺少用户名", 400)
+                val subjectType = optNullableInt(args, 1)
+                val colType = optNullableInt(args, 2) ?: 3
+                val limit = optNullableInt(args, 3) ?: 20
+                val offset = optNullableInt(args, 4) ?: 0
+                api.getCollections(uname, subjectType, colType, limit, offset)
             }
 
             "save_collection_review" -> {
