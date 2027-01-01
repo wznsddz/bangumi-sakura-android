@@ -11,12 +11,41 @@ android {
         applicationId = "com.sakura.bangumi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
+    }
+
+    val ksFilePath = System.getenv("SIGNING_KEYSTORE_FILE")
+    val ksStorePass = System.getenv("SIGNING_STORE_PASSWORD")
+    val ksKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+    val ksKeyPass = System.getenv("SIGNING_KEY_PASSWORD")
+    val hasFixedSigning = !ksFilePath.isNullOrBlank() &&
+        !ksStorePass.isNullOrBlank() &&
+        !ksKeyAlias.isNullOrBlank() &&
+        !ksKeyPass.isNullOrBlank() &&
+        file(ksFilePath).exists()
+
+    signingConfigs {
+        if (hasFixedSigning) {
+            create("fixed") {
+                storeFile = file(ksFilePath!!)
+                storePassword = ksStorePass
+                keyAlias = ksKeyAlias
+                keyPassword = ksKeyPass
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasFixedSigning) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
+        }
         release {
+            if (hasFixedSigning) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

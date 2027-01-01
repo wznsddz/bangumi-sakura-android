@@ -3,6 +3,8 @@ package com.sakura.bangumi
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.util.TypedValue
@@ -32,13 +34,20 @@ class BangumiWebActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
     private lateinit var titleView: TextView
+    private lateinit var loginSuccessBanner: TextView
     private var currentUrl: String = "https://bgm.tv/"
+    private var isLoginFlow: Boolean = false
 
     private fun dp(value: Int): Int = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP,
         value.toFloat(),
         resources.displayMetrics
     ).toInt()
+
+    private fun finishAndSaveCookies() {
+        CookieManager.getInstance().flush()
+        finish()
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,9 +57,14 @@ class BangumiWebActivity : AppCompatActivity() {
         val isDark = config.theme == "dark"
         val barBg = if (isDark) Color.parseColor("#1E181B") else Color.parseColor("#FFFFFF")
         val barText = if (isDark) Color.parseColor("#F6EEF0") else Color.parseColor("#2A2024")
+        val dividerColor = if (isDark) Color.parseColor("#352A30") else Color.parseColor("#EEDEE2")
         val accent = Color.parseColor("#F09199")
+        val pillBg = if (isDark) Color.parseColor("#3A252B") else Color.parseColor("#FCEBED")
+        val pillText = if (isDark) Color.parseColor("#FFBFC5") else Color.parseColor("#D35667")
 
+        @Suppress("DEPRECATION")
         window.statusBarColor = barBg
+        @Suppress("DEPRECATION")
         window.navigationBarColor = barBg
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !isDark
@@ -59,6 +73,7 @@ class BangumiWebActivity : AppCompatActivity() {
 
         currentUrl = intent.getStringExtra(EXTRA_URL) ?: "https://${config.domain}/"
         val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Bangumi"
+        isLoginFlow = currentUrl.contains("/login", ignoreCase = true)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -69,57 +84,98 @@ class BangumiWebActivity : AppCompatActivity() {
             setBackgroundColor(barBg)
         }
 
-        // Compact native toolbar
+        // Native top toolbar with prominent one-tap "← 返回应用" pill
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(10), dp(6), dp(8), dp(6))
             setBackgroundColor(barBg)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(50)
+                dp(52)
             )
         }
 
-        fun makeActionBtn(label: String, onClick: () -> Unit): TextView {
-            return TextView(this).apply {
-                text = label
-                textSize = 18f
-                setTextColor(barText)
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-                setOnClickListener { onClick() }
+        val returnPill = TextView(this).apply {
+            text = "← 返回"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(pillText)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                setColor(pillBg)
+                cornerRadius = dp(999).toFloat()
             }
-        }
-
-        val btnBack = makeActionBtn("←") {
-            if (webView.canGoBack()) webView.goBack() else finish()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            )
+            setOnClickListener { finishAndSaveCookies() }
         }
 
         titleView = TextView(this).apply {
             text = initialTitle
-            textSize = 15f
+            textSize = 14.5f
+            setTypeface(null, Typeface.BOLD)
             setTextColor(barText)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
+                marginStart = dp(10)
                 marginEnd = dp(6)
             }
         }
 
-        val btnReload = makeActionBtn("↻") { webView.reload() }
-        val btnExternal = makeActionBtn("↗") {
+        fun makeIconBtn(label: String, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                textSize = 17f
+                setTextColor(barText)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val btnWebBack = makeIconBtn("‹") {
+            if (webView.canGoBack()) webView.goBack() else finishAndSaveCookies()
+        }
+        val btnReload = makeIconBtn("↻") { webView.reload() }
+        val btnExternal = makeIconBtn("↗") {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webView.url ?: currentUrl)))
         }
-        val btnClose = makeActionBtn("✕") { finish() }
 
-        toolbar.addView(btnBack)
+        toolbar.addView(returnPill)
         toolbar.addView(titleView)
+        toolbar.addView(btnWebBack)
         toolbar.addView(btnReload)
         toolbar.addView(btnExternal)
-        toolbar.addView(btnClose)
         root.addView(toolbar)
+
+        // Subtle divider
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
+            setBackgroundColor(dividerColor)
+        })
+
+        // Auto-shown banner when user finishes logging in
+        loginSuccessBanner = TextView(this).apply {
+            text = "✓ 已登录成功 · 点此立即返回应用"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#3FA66C"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            visibility = View.GONE
+            setOnClickListener { finishAndSaveCookies() }
+        }
+        root.addView(loginSuccessBanner)
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3))
@@ -175,6 +231,17 @@ class BangumiWebActivity : AppCompatActivity() {
                     false
                 }
             }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                super.onPageFinished(view, url)
+                CookieManager.getInstance().flush()
+                if (isLoginFlow && !url.isNullOrBlank() && !url.contains("/login", ignoreCase = true)) {
+                    val cookies = CookieManager.getInstance().getCookie(url) ?: ""
+                    if (cookies.contains("chii_auth") || cookies.contains("chiiNextSessionID")) {
+                        loginSuccessBanner.visibility = View.VISIBLE
+                    }
+                }
+            }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -192,7 +259,11 @@ class BangumiWebActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
+                if (webView.canGoBack() && loginSuccessBanner.visibility != View.VISIBLE) {
+                    webView.goBack()
+                } else {
+                    finishAndSaveCookies()
+                }
             }
         })
     }
