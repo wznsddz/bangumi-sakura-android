@@ -124,6 +124,62 @@ function escJs(s) {
   return esc(String(s ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\r?\n/g, " "));
 }
 
+function safeImg(url) {
+  const s = String(url || "").trim();
+  if (!s) return "";
+  if (s.startsWith("//")) return "https:" + s;
+  return s.replace(/^http:\/\//i, "https://");
+}
+
+function cacheSave(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify({ ts: Date.now(), v: value }));
+  } catch {}
+}
+
+function cacheLoad(key, maxAgeMs) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || (maxAgeMs && Date.now() - obj.ts > maxAgeMs)) return null;
+    return obj.v;
+  } catch {
+    return null;
+  }
+}
+
+function findCachedSubjectPreview(sid) {
+  const col = state.collections.items.find((x) => (x.subject_id || (x.subject && x.subject.id)) === sid) || null;
+  if (col && col.subject) return { subject: col.subject, collection: col };
+
+  for (const b of state.calendar.data || []) {
+    const hit = (b.items || []).find((x) => x.id === sid);
+    if (hit) return { subject: hit, collection: col };
+  }
+  const sHit = state.search.items.find((x) => x.id === sid);
+  if (sHit) return { subject: sHit, collection: col };
+
+  for (const tl of state.timeline.items || []) {
+    const tHit = (tl.subjects || []).find((x) => x.id === sid);
+    if (tHit) {
+      return {
+        subject: {
+          id: tHit.id,
+          name: tHit.name_orig || tHit.name,
+          name_cn: tHit.name,
+          type: tHit.type,
+          images: { common: tHit.cover },
+          rating: { score: tHit.score, rank: tHit.rank, total: tHit.rating_total },
+          summary: tHit.info || "",
+        },
+        collection: col,
+      };
+    }
+  }
+  return { subject: null, collection: col };
+}
+
 function getTodayWeekday() {
   const d = new Date().getDay();
   return d === 0 ? 7 : d;
@@ -198,20 +254,31 @@ function resolveWeekday(item) {
   return { day: 0, airing: false };
 }
 
-async function ensureCalendar() {
-  if (state.calendar.loaded) return;
+async function ensureCalendar(force = false) {
+  if (!force && !state.calendar.loaded) {
+    const cached = cacheLoad("bgm_calendar_v1", 6 * 3600 * 1000);
+    if (Array.isArray(cached) && cached.length) {
+      applyCalendarData(cached);
+    }
+  }
+  if (state.calendar.loaded && !force) return;
   const res = await nativeCall("get_calendar");
   if (res.ok && Array.isArray(res.data)) {
-    state.calendar.data = res.data;
-    const map = {};
-    res.data.forEach((b) => {
-      const did = b.weekday && b.weekday.id;
-      if (!did) return;
-      (b.items || []).forEach((it) => { if (it.id) map[it.id] = did; });
-    });
-    state.calendar.weekdayBySubjectId = map;
-    state.calendar.loaded = true;
+    applyCalendarData(res.data);
+    cacheSave("bgm_calendar_v1", res.data);
   }
+}
+
+function applyCalendarData(data) {
+  state.calendar.data = data;
+  const map = {};
+  data.forEach((b) => {
+    const did = b.weekday && b.weekday.id;
+    if (!did) return;
+    (b.items || []).forEach((it) => { if (it.id) map[it.id] = did; });
+  });
+  state.calendar.weekdayBySubjectId = map;
+  state.calendar.loaded = true;
 }
 
 /* ---- Navigation & Android Back Button ---- */
@@ -272,10 +339,17 @@ async function loadCollections(reset = true) {
 
   if (state.collections.loading) return;
   state.collections.loading = true;
+  const cacheKey = `bgm_col_${state.collections.subjectType}_${state.collections.status}`;
   if (reset) {
     state.collections.offset = 0;
-    state.collections.items = [];
-    container.innerHTML = `<div class="empty-box">正在同步追番列表...</div>`;
+    const cachedCol = cacheLoad(cacheKey, 24 * 3600 * 1000);
+    if (cachedCol && Array.isArray(cachedCol.data) && cachedCol.data.length) {
+      state.collections.items = cachedCol.data;
+      state.collections.total = cachedCol.total || cachedCol.data.length;
+      renderCollections();
+    } else if (!state.collections.items.length) {
+      container.innerHTML = `<div class="empty-box">正在同步追番列表...</div>`;
+    }
   }
 
   try {
@@ -285,7 +359,7 @@ async function loadCollections(reset = true) {
     ]);
     if (!res.ok) {
       toast(res.error || "加载失败", "error");
-      if (reset) container.innerHTML = `<div class="empty-box">${esc(res.error)}</div>`;
+      if (reset && !state.collections.items.length) container.innerHTML = `<div class="empty-box">${esc(res.error)}</div>`;
       return;
     }
     const payload = res.data || {};
@@ -293,6 +367,9 @@ async function loadCollections(reset = true) {
     state.collections.total = payload.total || rows.length;
     state.collections.items = reset ? rows : state.collections.items.concat(rows);
     state.collections.offset = state.collections.items.length;
+    if (reset) {
+      cacheSave(cacheKey, { data: rows, total: state.collections.total });
+    }
     renderCollections();
 
     const eligible = rows.filter((it) => {
@@ -345,6 +422,7 @@ async function hydrateAiring(rows, force = false) {
             state.collections.airingFailed[sid] = true;
           }
         });
+        cacheSave("bgm_airing_v1", state.collections.airingById);
       } else {
         chunk.forEach((sid) => { state.collections.airingFailed[sid] = true; });
       }
@@ -456,7 +534,7 @@ function buildBoardRowHtml(item) {
   const s = item.subject || {};
   const sid = item.subject_id || s.id;
   const name = s.name_cn || s.name || `#${sid}`;
-  const cover = (s.images && (s.images.grid || s.images.small || s.images.common)) || "";
+  const cover = safeImg((s.images && (s.images.grid || s.images.small || s.images.common)) || "");
   const stype = s.type || state.collections.subjectType;
   const hasEps = stype === 2 || stype === 6;
   const air = state.collections.airingById[sid] || null;
@@ -488,7 +566,7 @@ function buildBoardRowHtml(item) {
 
   return `
     <div class="board-row">
-      ${cover ? `<img class="board-thumb" src="${esc(cover)}" alt="" loading="lazy" onclick="openDetailSheet(${sid})" />` : `<div class="board-thumb" onclick="openDetailSheet(${sid})"></div>`}
+      ${cover ? `<img class="board-thumb" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" onclick="openDetailSheet(${sid})" />` : `<div class="board-thumb" onclick="openDetailSheet(${sid})"></div>`}
       <div class="board-main">
         <div class="board-title-line">
           <span class="board-title" onclick="openDetailSheet(${sid})">${esc(name)}</span>
@@ -505,7 +583,7 @@ function buildPosterCardHtml(item, wd) {
   const s = item.subject || {};
   const sid = item.subject_id || s.id;
   const name = s.name_cn || s.name || `#${sid}`;
-  const cover = (s.images && (s.images.common || s.images.medium || s.images.small)) || "";
+  const cover = safeImg((s.images && (s.images.common || s.images.medium || s.images.small)) || "");
   const air = state.collections.airingById[sid] || null;
   const epDone = item.ep_status || 0;
   const epTotal = s.eps || (air && air.total_main) || 0;
@@ -517,7 +595,7 @@ function buildPosterCardHtml(item, wd) {
 
   return `
     <article class="poster-card">
-      ${cover ? `<img class="poster-cover" src="${esc(cover)}" alt="" loading="lazy" onclick="openDetailSheet(${sid})" />` : `<div class="poster-cover"></div>`}
+      ${cover ? `<img class="poster-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" onclick="openDetailSheet(${sid})" />` : `<div class="poster-cover"></div>`}
       <div class="poster-body">
         <div class="poster-title" onclick="openDetailSheet(${sid})">${esc(name)}</div>
         <div class="muted">已看 ${epDone} / ${air ? `更新至 ${air.latest_aired_sort ?? air.aired_count}` : `${epTotal || "?"}`} 话</div>
@@ -821,12 +899,18 @@ async function watchUpToBoardEp(sid, epId) {
 }
 
 /* ---- Calendar Tab ---- */
-async function loadCalendar() {
+async function loadCalendar(force = false) {
   const container = document.getElementById("calendar-container");
   if (!state.calendar.loaded) {
-    container.innerHTML = `<div class="empty-box" style="border:none;">正在加载每日放送表...</div>`;
-    await ensureCalendar();
+    const cached = cacheLoad("bgm_calendar_v1", 24 * 3600 * 1000);
+    if (Array.isArray(cached) && cached.length) {
+      applyCalendarData(cached);
+      renderCalendar();
+    } else {
+      container.innerHTML = `<div class="empty-box" style="border:none;">正在加载每日放送表...</div>`;
+    }
   }
+  await ensureCalendar(force);
   renderCalendar();
 }
 
@@ -852,14 +936,14 @@ function renderCalendar() {
   container.innerHTML = items
     .map((s) => {
       const name = s.name_cn || s.name || "";
-      const cover = (s.images && (s.images.grid || s.images.small || s.images.common || s.images.medium)) || "";
+      const cover = safeImg((s.images && (s.images.common || s.images.medium || s.images.small || s.images.grid)) || "");
       const score = (s.rating && s.rating.score) || 0;
       const lead = score ? `★ ${Number(score).toFixed(1)}` : "暂无评分";
       const dateTag = s.air_date ? s.air_date.slice(5) : "";
       const isWatch = watchingIds.has(s.id);
       return `
         <div class="cal-row" onclick="openDetailSheet(${s.id})">
-          ${cover ? `<img class="cal-thumb" src="${esc(cover)}" alt="" loading="lazy" />` : `<div class="cal-thumb"></div>`}
+          ${cover ? `<img class="cal-thumb" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" onerror="this.style.opacity='0.2'" />` : `<div class="cal-thumb"></div>`}
           <div class="cal-info">
             <div class="cal-name">${esc(name)}</div>
             <div class="cal-subline">
@@ -1099,7 +1183,7 @@ function renderTimeline() {
           const rankLine = `${rankPart}${scorePart}${totalPart}`.trim();
           return `
             <div class="tl-subject-card" onclick="openDetailSheet(${s.id})">
-              ${s.cover ? `<img src="${esc(s.cover)}" alt="" loading="lazy" />` : ""}
+              ${s.cover ? `<img src="${esc(safeImg(s.cover))}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : ""}
               <div class="tl-subject-meta">
                 <div style="font-weight:700;font-size:13.5px;">${esc(s.name)}</div>
                 ${s.info ? `<div class="tl-subject-info">${esc(s.info)}</div>` : ""}
@@ -1173,7 +1257,7 @@ function renderTimeline() {
 
       return `
         <article class="tl-card">
-          ${u.avatar ? `<img class="tl-avatar" src="${esc(u.avatar)}" alt="" loading="lazy" />` : `<div class="tl-avatar"></div>`}
+          ${u.avatar ? `<img class="tl-avatar" src="${esc(safeImg(u.avatar))}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="tl-avatar"></div>`}
           <div class="tl-body-col">
             <div class="tl-head-line">
               <span class="tl-user-link">${esc(u.nickname)}</span>
@@ -1240,12 +1324,12 @@ async function runSearch(reset = true) {
       ? state.search.items
           .map((s) => {
             const name = s.name_cn || s.name || "";
-            const cover = (s.images && (s.images.common || s.images.medium || s.images.small)) || "";
+            const cover = safeImg((s.images && (s.images.common || s.images.medium || s.images.small)) || "");
             const score = (s.rating && s.rating.score) || s.score || 0;
             const rank = (s.rating && s.rating.rank) || 0;
             return `
               <article class="poster-card" onclick="openDetailSheet(${s.id})">
-                ${cover ? `<img class="poster-cover" src="${esc(cover)}" alt="" loading="lazy" />` : `<div class="poster-cover"></div>`}
+                ${cover ? `<img class="poster-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="poster-cover"></div>`}
                 <div class="poster-body">
                   <div class="poster-title">${esc(name)}</div>
                   <div class="muted">${SUBJECT_TYPE_LABELS[s.type] || "条目"}${rank ? ` · #${rank}` : ""}${score ? ` · ★ ${Number(score).toFixed(1)}` : ""}${s.date ? ` · ${esc(s.date)}` : ""}</div>
@@ -1262,7 +1346,7 @@ async function runSearch(reset = true) {
   }
 }
 
-/* ---- Subject Detail Full Sheet ---- */
+/* ---- Subject Detail Full Sheet (0ms Optimistic Open + Parallel Load) ---- */
 async function openDetailSheet(sid) {
   state.detail.open = true;
   state.detail.subjectId = sid;
@@ -1271,16 +1355,57 @@ async function openDetailSheet(sid) {
 
   document.getElementById("detail-backdrop").hidden = false;
   document.getElementById("detail-sheet").hidden = false;
-  document.getElementById("detail-title").textContent = `加载 #${sid}...`;
-  document.getElementById("detail-body").innerHTML = `<div class="empty-box">加载条目详情中...</div>`;
 
-  const res = await nativeCall("get_subject_bundle", sid);
-  if (!res.ok) {
-    document.getElementById("detail-body").innerHTML = `<div class="empty-box">${esc(res.error)}</div>`;
+  // 1. Instant 0ms render from already-loaded preview + cached episodes
+  const preview = findCachedSubjectPreview(sid);
+  const air = state.collections.airingById[sid];
+  const previewEps = air && Array.isArray(air.episodes)
+    ? {
+        data: air.episodes.map((e) => ({
+          type: e.status || 0,
+          episode: { id: e.id, sort: e.sort, type: 0, airdate: e.airdate, name_cn: e.name },
+        })),
+      }
+    : null;
+
+  if (preview.subject) {
+    state.detail.bundle = {
+      subject: preview.subject,
+      collection: preview.collection,
+      episodes: previewEps || { data: [] },
+      _loading: true,
+    };
+    const col = preview.collection || {};
+    state.detail.form = {
+      type: col.type || 3,
+      rate: col.rate || 0,
+      comment: col.comment || "",
+      tags: Array.isArray(col.tags) ? col.tags.join(" ") : "",
+      private: Boolean(col.private),
+    };
+    renderDetailSheet();
+  } else {
+    state.detail.bundle = null;
+    document.getElementById("detail-title").textContent = `加载 #${sid}...`;
+    document.getElementById("detail-body").innerHTML = `<div class="empty-box">加载条目详情中...</div>`;
+  }
+
+  // 2. Fire BOTH full bundle (3-way parallel in Kotlin!) AND comments IN PARALLEL!
+  const communityPromise = nativeCall("get_subject_community", sid, "comments", 0);
+  const bundleRes = await nativeCall("get_subject_bundle", sid, false);
+  if (!state.detail.open || state.detail.subjectId !== sid) return;
+
+  if (!bundleRes.ok) {
+    if (!state.detail.bundle) {
+      document.getElementById("detail-body").innerHTML = `<div class="empty-box">${esc(bundleRes.error)}</div>`;
+    } else {
+      toast(bundleRes.error || "刷新条目详情失败", "error");
+    }
     return;
   }
-  state.detail.bundle = res.data;
-  const col = res.data.collection || {};
+
+  state.detail.bundle = bundleRes.data;
+  const col = bundleRes.data.collection || {};
   state.detail.form = {
     type: col.type || 3,
     rate: col.rate || 0,
@@ -1289,7 +1414,17 @@ async function openDetailSheet(sid) {
     private: Boolean(col.private),
   };
   renderDetailSheet();
-  loadDetailCommunity("comments");
+
+  // Attach comments once ready (only updates community container, never flashes whole page)
+  const commRes = await communityPromise;
+  if (!state.detail.open || state.detail.subjectId !== sid) return;
+  if (commRes.ok) {
+    state.detail.communityData = commRes.data;
+    renderDetailCommunity();
+  } else {
+    const list = document.getElementById("detail-community-list");
+    if (list) list.innerHTML = `<div class="muted">加载评论失败：${esc(commRes.error)}</div>`;
+  }
 }
 
 function closeDetailSheet() {
@@ -1306,7 +1441,7 @@ function renderDetailSheet() {
   const title = s.name_cn || s.name || `#${s.id}`;
   document.getElementById("detail-title").textContent = title;
 
-  const cover = (s.images && (s.images.common || s.images.large || s.images.medium)) || "";
+  const cover = safeImg((s.images && (s.images.common || s.images.large || s.images.medium)) || "");
   const rating = s.rating || {};
   const mainEps = eps.filter((x) => ((x.episode || {}).type || 0) === 0);
   const airedCnt = mainEps.filter((x) => epAiringState(x.episode) === "aired").length;
@@ -1330,7 +1465,7 @@ function renderDetailSheet() {
 
   document.getElementById("detail-body").innerHTML = `
     <div class="poster-card">
-      ${cover ? `<img class="poster-cover" src="${esc(cover)}" alt="" />` : ""}
+      ${cover ? `<img class="poster-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" />` : ""}
       <div class="poster-body">
         <div class="poster-title">${esc(title)}</div>
         <div class="muted">${esc(s.name || "")}</div>
@@ -1339,16 +1474,16 @@ function renderDetailSheet() {
           ${rating.score ? `<span class="badge-pill">★ ${Number(rating.score).toFixed(1)}</span>` : ""}
           ${rating.rank ? `<span class="badge-pill">#${rating.rank}</span>` : ""}
         </div>
-        <div class="muted" style="margin-top:6px;">${esc((s.summary || "暂无简介").slice(0, 140))}</div>
+        <div class="muted" style="margin-top:6px;">${esc((s.summary || (b._loading ? "正在加载完整简介..." : "暂无简介")).slice(0, 160))}</div>
       </div>
     </div>
 
     <div class="card-block" style="margin-bottom:0;">
       <div class="card-block-head">
-        <h3>📺 点格子（已更新 ${airedCnt} / ${mainEps.length} 话）</h3>
+        <h3>📺 点格子${mainEps.length ? `（已更新 ${airedCnt} / ${mainEps.length} 话）` : ""}</h3>
         <span class="muted">轻触切换看过</span>
       </div>
-      ${mainEps.length ? `<div class="ep-grid">${epsHtml}</div>` : `<div class="muted">暂无分集数据</div>`}
+      ${mainEps.length ? `<div class="ep-grid">${epsHtml}</div>` : `<div class="muted">${b._loading ? "正在加载分集..." : "暂无分集数据"}</div>`}
     </div>
 
     <div class="card-block" style="margin-bottom:0;">
@@ -1366,15 +1501,20 @@ function renderDetailSheet() {
     <div class="card-block" style="margin-bottom:0;">
       <div class="card-block-head">
         <h3>💬 社区讨论</h3>
-        <div class="seg-control">
-          <button class="seg-btn ${state.detail.communityTab === "comments" ? "active" : ""}" onclick="loadDetailCommunity('comments')">短评</button>
-          <button class="seg-btn ${state.detail.communityTab === "reviews" ? "active" : ""}" onclick="loadDetailCommunity('reviews')">长评</button>
-          <button class="seg-btn ${state.detail.communityTab === "topics" ? "active" : ""}" onclick="loadDetailCommunity('topics')">讨论</button>
+        <div class="seg-control" id="detail-comm-seg">
+          <button class="seg-btn ${state.detail.communityTab === "comments" ? "active" : ""}" data-ctab="comments" onclick="loadDetailCommunity('comments')">短评</button>
+          <button class="seg-btn ${state.detail.communityTab === "reviews" ? "active" : ""}" data-ctab="reviews" onclick="loadDetailCommunity('reviews')">长评</button>
+          <button class="seg-btn ${state.detail.communityTab === "topics" ? "active" : ""}" data-ctab="topics" onclick="loadDetailCommunity('topics')">讨论</button>
         </div>
       </div>
-      <div id="detail-community-list" class="timeline-list"></div>
+      <div id="detail-community-list" class="timeline-list">
+        <div class="muted">正在加载社区内容...</div>
+      </div>
     </div>
   `;
+  if (state.detail.communityData) {
+    renderDetailCommunity();
+  }
 }
 
 async function detailToggleEp(epId, nextStatus) {
@@ -1406,15 +1546,19 @@ async function submitDetailReview() {
 
 async function loadDetailCommunity(tab) {
   state.detail.communityTab = tab;
+  document.querySelectorAll("#detail-comm-seg .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ctab === tab);
+  });
   const list = document.getElementById("detail-community-list");
   if (list) list.innerHTML = `<div class="muted">加载中...</div>`;
-  const res = await nativeCall("get_subject_community", state.detail.subjectId, tab, 0);
+  const sid = state.detail.subjectId;
+  const res = await nativeCall("get_subject_community", sid, tab, 0);
+  if (!state.detail.open || state.detail.subjectId !== sid || state.detail.communityTab !== tab) return;
   if (!res.ok) {
     if (list) list.innerHTML = `<div class="muted">加载失败：${esc(res.error)}</div>`;
     return;
   }
   state.detail.communityData = res.data;
-  renderDetailSheet();
   renderDetailCommunity();
 }
 
@@ -1474,8 +1618,8 @@ function renderSettings() {
   const u = s.cached_user || {};
   const avEl = document.getElementById("profile-avatar");
   if (s.has_token && (u.nickname || u.username)) {
-    const url = (u.avatar && (u.avatar.medium || u.avatar.small)) || "";
-    if (url) avEl.outerHTML = `<img class="profile-avatar" id="profile-avatar" src="${esc(url)}" alt="" />`;
+    const url = safeImg((u.avatar && (u.avatar.medium || u.avatar.small)) || "");
+    if (url) avEl.outerHTML = `<img class="profile-avatar" id="profile-avatar" src="${esc(url)}" referrerpolicy="no-referrer" alt="" />`;
     document.getElementById("profile-name").textContent = u.nickname || u.username;
     document.getElementById("profile-sub").textContent = `@${u.username || u.id}`;
     document.getElementById("token-status-badge").textContent = "已连接";
@@ -1558,8 +1702,7 @@ function bindEvents() {
       state.collections.airingFailed = {};
       loadCollections(true);
     } else if (state.activeTab === "calendar") {
-      state.calendar.loaded = false;
-      loadCalendar();
+      loadCalendar(true);
     } else if (state.activeTab === "timeline") {
       loadTimeline(true);
     } else if (state.activeTab === "search") {
@@ -1681,8 +1824,10 @@ function bindEvents() {
   document.getElementById("btn-clear-token").addEventListener("click", async () => {
     const res = await nativeCall("clear_token");
     if (res.ok) {
+      try { localStorage.clear(); } catch {}
       state.settings = res.data;
       state.collections.items = [];
+      state.collections.airingById = {};
       renderSettings();
       toast("已清除 Token", "info");
     }
@@ -1722,6 +1867,15 @@ async function boot() {
   if (initialized) return;
   initialized = true;
   bindEvents();
+  // Hydrate airing & calendar caches immediately for 0ms startup paint
+  const cachedAiring = cacheLoad("bgm_airing_v1", 24 * 3600 * 1000);
+  if (cachedAiring && typeof cachedAiring === "object") {
+    state.collections.airingById = cachedAiring;
+  }
+  const cachedCal = cacheLoad("bgm_calendar_v1", 24 * 3600 * 1000);
+  if (Array.isArray(cachedCal) && cachedCal.length) {
+    applyCalendarData(cachedCal);
+  }
   const res = await nativeCall("get_settings");
   if (res.ok && res.data) {
     state.settings = res.data;

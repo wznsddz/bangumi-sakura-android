@@ -1,5 +1,6 @@
 package com.sakura.bangumi
 
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -35,10 +36,19 @@ class BangumiApiClient(
     }
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    private val probeClient: OkHttpClient = httpClient.newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    private val ioPool = Executors.newFixedThreadPool(6)
 
     private fun buildUrl(base: String, params: Map<String, String?> = emptyMap()): String {
         val builder = base.toHttpUrl().newBuilder()
@@ -88,12 +98,7 @@ class BangumiApiClient(
             "DELETE" -> if (body != null) reqBuilder.delete(body) else reqBuilder.delete()
         }
 
-        val client = if (timeoutSec == 15L) httpClient else {
-            httpClient.newBuilder()
-                .connectTimeout(timeoutSec, TimeUnit.SECONDS)
-                .readTimeout(timeoutSec, TimeUnit.SECONDS)
-                .build()
-        }
+        val client = if (timeoutSec <= 6L) probeClient else httpClient
 
         try {
             client.newCall(reqBuilder.build()).execute().use { resp ->
@@ -347,33 +352,50 @@ class BangumiApiClient(
         val result = JSONObject()
         if (unique.isEmpty()) return result
 
-        val pool = Executors.newFixedThreadPool(4)
-        try {
-            val futures = unique.map { sid ->
-                pool.submit<Pair<Int, JSONObject?>> {
-                    var lastSummary: JSONObject? = null
-                    for (attempt in 0..1) {
-                        try {
-                            val eps = getUserEpisodes(sid, 100, 0)
-                            lastSummary = summarizeEpisodesAiring(eps.optJSONArray("data") ?: JSONArray())
-                            break
-                        } catch (_: Exception) {
-                            if (attempt == 0) {
-                                try { Thread.sleep(250) } catch (_: InterruptedException) {}
-                            }
+        val futures = unique.map { sid ->
+            ioPool.submit<Pair<Int, JSONObject?>> {
+                var lastSummary: JSONObject? = null
+                for (attempt in 0..1) {
+                    try {
+                        val eps = getUserEpisodes(sid, 100, 0)
+                        lastSummary = summarizeEpisodesAiring(eps.optJSONArray("data") ?: JSONArray())
+                        break
+                    } catch (_: Exception) {
+                        if (attempt == 0) {
+                            try { Thread.sleep(200) } catch (_: InterruptedException) {}
                         }
                     }
-                    sid to lastSummary
                 }
+                sid to lastSummary
             }
-            for (f in futures) {
-                val (sid, summary) = f.get()
-                if (summary != null) result.put(sid.toString(), summary)
-            }
-        } finally {
-            pool.shutdown()
+        }
+        for (f in futures) {
+            val (sid, summary) = f.get()
+            if (summary != null) result.put(sid.toString(), summary)
         }
         return result
+    }
+
+    fun getSubjectBundleParallel(subjectId: Int, username: String?): JSONObject {
+        val subjFut = ioPool.submit<JSONObject> { getSubject(subjectId) }
+        val epsFut = ioPool.submit<JSONObject> { getUserEpisodes(subjectId, 100, 0) }
+        val colFut = if (!username.isNullOrEmpty()) {
+            ioPool.submit<JSONObject?> {
+                try { getUserSubjectCollection(username, subjectId) } catch (_: Exception) { null }
+            }
+        } else null
+
+        val subject = subjFut.get()
+        val episodes = epsFut.get()
+        val collection: Any = colFut?.get() ?: JSONObject.NULL
+        return JSONObject()
+            .put("subject", subject)
+            .put("collection", collection)
+            .put("episodes", episodes)
+    }
+
+    fun shutdown() {
+        ioPool.shutdownNow()
     }
 
     fun searchSubjects(keyword: String, subjectType: Int?, limit: Int = 15, offset: Int = 0): JSONObject {

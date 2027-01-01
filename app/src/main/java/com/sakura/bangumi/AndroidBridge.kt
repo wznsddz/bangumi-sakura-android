@@ -18,9 +18,10 @@ class AndroidBridge(
     private val config: AppConfig,
     private val api: BangumiApiClient
 ) {
-    private val executor = Executors.newFixedThreadPool(6)
+    private val executor = Executors.newFixedThreadPool(8)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val airingCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
+    private val bundleCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
 
     @JavascriptInterface
     fun invoke(callId: Int, method: String, argsJson: String) {
@@ -149,6 +150,7 @@ class AndroidBridge(
                 config.accessToken = ""
                 config.cachedUser = JSONObject()
                 airingCache.clear()
+                bundleCache.clear()
                 publicSettingsWithLogin()
             }
 
@@ -193,26 +195,25 @@ class AndroidBridge(
 
             "clear_airing_cache" -> {
                 airingCache.clear()
+                bundleCache.clear()
                 JSONObject().put("cleared", true)
             }
 
             "get_subject_bundle" -> {
                 val sid = optNullableInt(args, 0) ?: throw BangumiApiException("缺少条目 ID", 400)
-                val subject = api.getSubject(sid)
-                val episodes = api.getUserEpisodes(sid, 100, 0)
-                var collection: Any = JSONObject.NULL
-                if (config.accessToken.isNotEmpty()) {
-                    try {
-                        val uname = ensureUsername()
-                        collection = api.getUserSubjectCollection(uname, sid) ?: JSONObject.NULL
-                    } catch (_: Exception) {
-                        collection = JSONObject.NULL
-                    }
+                val force = args.optBoolean(1, false)
+                val now = System.currentTimeMillis()
+                val cached = bundleCache[sid]
+                if (!force && cached != null && (now - cached.first < 300_000L)) {
+                    cached.second
+                } else {
+                    val uname = if (config.accessToken.isNotEmpty()) {
+                        try { ensureUsername() } catch (_: Exception) { null }
+                    } else null
+                    val bundle = api.getSubjectBundleParallel(sid, uname)
+                    bundleCache[sid] = now to bundle
+                    bundle
                 }
-                JSONObject()
-                    .put("subject", subject)
-                    .put("collection", collection)
-                    .put("episodes", episodes)
             }
 
             "get_subject_community" -> {
@@ -229,7 +230,9 @@ class AndroidBridge(
                 val comment = optNullableString(args, 3) ?: ""
                 val tags = args.optJSONArray(4) ?: JSONArray()
                 val isPrivate = args.optBoolean(5, false)
-                api.upsertCollection(sid, colType, rate, comment, tags, isPrivate)
+                val res = api.upsertCollection(sid, colType, rate, comment, tags, isPrivate)
+                bundleCache.remove(sid)
+                res
             }
 
             "set_episode_status" -> {
@@ -237,7 +240,10 @@ class AndroidBridge(
                 val statusType = optNullableInt(args, 1) ?: 0
                 val sid = optNullableInt(args, 2)
                 val res = api.setEpisodeStatus(epId, statusType)
-                if (sid != null) airingCache.remove(sid)
+                if (sid != null) {
+                    airingCache.remove(sid)
+                    bundleCache.remove(sid)
+                }
                 res
             }
 
@@ -248,6 +254,7 @@ class AndroidBridge(
                 val ids = (0 until idsArr.length()).map { idsArr.getInt(it) }
                 val res = api.batchSetEpisodesStatus(sid, ids, statusType)
                 airingCache.remove(sid)
+                bundleCache.remove(sid)
                 res
             }
 
@@ -255,6 +262,7 @@ class AndroidBridge(
                 val sid = optNullableInt(args, 0) ?: 0
                 val res = api.incrementNextEpisode(sid)
                 airingCache.remove(sid)
+                bundleCache.remove(sid)
                 res
             }
 
@@ -333,5 +341,6 @@ class AndroidBridge(
 
     fun shutdown() {
         executor.shutdownNow()
+        api.shutdown()
     }
 }
