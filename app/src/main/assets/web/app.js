@@ -97,6 +97,19 @@ const state = {
   },
   epSheetOpen: false,
   composeOpen: false,
+  quickEdit: {
+    open: false,
+    subjectId: null,
+    title: "",
+    type: 3,
+    rate: 0,
+    tags: "",
+    comment: "",
+    private: false,
+    subjectTags: [],
+    saving: false,
+  },
+  subjectTagsCache: {},
 };
 
 function esc(s) {
@@ -216,6 +229,7 @@ function switchTab(tab) {
 }
 
 window.handleAndroidBack = function () {
+  if (state.quickEdit.open) { closeQuickEditSheet(); return true; }
   if (state.epSheetOpen) { closeEpSheet(); return true; }
   if (state.composeOpen) { closeComposeSheet(); return true; }
   if (state.detail.open) { closeDetailSheet(); return true; }
@@ -410,7 +424,7 @@ function buildBoardRowHtml(item) {
         <div class="board-title-line">
           <span class="board-title" onclick="openDetailSheet(${sid})">${esc(name)}</span>
           <span class="board-count">[${epDone}/${epTotal || "??"}]</span>
-          <button class="board-edit" onclick="openDetailSheet(${sid})">edit</button>
+          <button class="board-edit" onclick="event.stopPropagation(); openQuickEditSheet(${sid})">edit</button>
         </div>
         ${epsHtml}
       </div>
@@ -446,7 +460,7 @@ function buildPosterCardHtml(item, wd) {
           ${unwatched > 0 ? `<span class="badge-pill alert">有 ${unwatched} 话未看</span>` : ""}
           ${wd && wd.day ? `<span class="badge-pill soft">${WEEKDAY_NAMES[wd.day]}</span>` : ""}
           ${showPlus ? `<button class="btn-primary btn-xs" style="margin-left:auto;" onclick="quickPlusOne(${sid})">+1 话</button>` : ""}
-          <button class="btn-soft btn-xs" onclick="openDetailSheet(${sid})">评价</button>
+          <button class="btn-soft btn-xs" onclick="openQuickEditSheet(${sid})">edit</button>
         </div>
       </div>
     </article>
@@ -462,6 +476,203 @@ async function quickPlusOne(sid) {
     loadCollections(true);
   } else {
     toast((res.data && res.data.message) || "已全部看过", "info");
+  }
+}
+
+/* ---- Quick Edit Collection Sheet (Bangumi edit popup) ---- */
+function getMyFrequentTags() {
+  const freq = new Map();
+  state.collections.items.forEach((it) => {
+    (it.tags || []).forEach((t) => {
+      const clean = String(t || "").trim();
+      if (clean) freq.set(clean, (freq.get(clean) || 0) + 1);
+    });
+  });
+  return Array.from(freq.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 14)
+    .map(([tag]) => tag);
+}
+
+async function openQuickEditSheet(sid) {
+  const item = state.collections.items.find((x) => (x.subject_id || (x.subject && x.subject.id)) === sid);
+  const s = (item && item.subject) || {};
+  const title = s.name_cn || s.name || `条目 #${sid}`;
+
+  state.quickEdit = {
+    open: true,
+    subjectId: sid,
+    title,
+    type: (item && item.type) || state.collections.status || 3,
+    rate: (item && item.rate) || 0,
+    tags: item && Array.isArray(item.tags) ? item.tags.join(" ") : "",
+    comment: (item && item.comment) || "",
+    private: Boolean(item && item.private),
+    subjectTags: state.subjectTagsCache[sid] || (Array.isArray(s.tags) ? s.tags.slice(0, 14).map((t) => t.name || t) : []),
+    saving: false,
+  };
+
+  document.getElementById("edit-backdrop").hidden = false;
+  document.getElementById("edit-sheet").hidden = false;
+  renderQuickEditSheet();
+
+  // Hydrate popular subject tags in background if not cached yet
+  if (!state.quickEdit.subjectTags.length) {
+    const res = await nativeCall("get_subject_bundle", sid);
+    if (res.ok && res.data && res.data.subject) {
+      const tags = (res.data.subject.tags || []).slice(0, 14).map((t) => t.name).filter(Boolean);
+      state.subjectTagsCache[sid] = tags;
+      if (state.quickEdit.open && state.quickEdit.subjectId === sid) {
+        state.quickEdit.subjectTags = tags;
+        renderQuickEditSheet();
+      }
+    }
+  }
+}
+
+function closeQuickEditSheet() {
+  state.quickEdit.open = false;
+  document.getElementById("edit-backdrop").hidden = true;
+  document.getElementById("edit-sheet").hidden = true;
+}
+
+function toggleQuickEditTag(tag) {
+  const parts = state.quickEdit.tags
+    .split(/[\s,，]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const idx = parts.indexOf(tag);
+  if (idx >= 0) parts.splice(idx, 1);
+  else if (parts.length < 10) parts.push(tag);
+  else toast("最多添加 10 个标签", "info");
+  state.quickEdit.tags = parts.join(" ");
+  renderQuickEditSheet();
+}
+
+function renderQuickEditSheet() {
+  const q = state.quickEdit;
+  if (!q.open) return;
+
+  const pickedSet = new Set(
+    q.tags.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean)
+  );
+  const myTags = getMyFrequentTags();
+
+  const statusOrder = [1, 2, 3, 4, 5];
+  const radiosHtml = statusOrder
+    .map(
+      (st) => `
+        <button class="edit-radio-btn ${q.type === st ? "active" : ""}" onclick="state.quickEdit.type=${st}; renderQuickEditSheet();">
+          <span class="edit-radio-dot"></span>
+          <span>${STATUS_LABELS[st]}</span>
+        </button>
+      `
+    )
+    .join("");
+
+  const starsHtml = Array.from({ length: 10 }, (_, i) => i + 1)
+    .map(
+      (n) =>
+        `<button class="star-btn ${q.rate >= n ? "lit" : ""}" onclick="state.quickEdit.rate=${n}; renderQuickEditSheet();">★</button>`
+    )
+    .join("");
+
+  const renderTagChips = (arr) =>
+    arr
+      .map(
+        (t) =>
+          `<button class="tag-chip ${pickedSet.has(t) ? "picked" : ""}" onclick="toggleQuickEditTag('${escJs(t)}')">${esc(t)}</button>`
+      )
+      .join("");
+
+  document.getElementById("edit-sheet-content").innerHTML = `
+    <div class="edit-sheet-head">
+      <div class="edit-sheet-title">修改 ${esc(q.title)}</div>
+      <button class="icon-btn" onclick="closeQuickEditSheet()" title="关闭">✕</button>
+    </div>
+
+    <div class="edit-radio-row">${radiosHtml}</div>
+
+    <div class="edit-section-label">我的评价 <span class="muted">${RATING_LABELS[q.rate] || ""}</span></div>
+    <div class="star-row">
+      <button class="star-clear-btn" title="清除评分" onclick="state.quickEdit.rate=0; renderQuickEditSheet();">−</button>
+      ${starsHtml}
+    </div>
+
+    <div class="edit-section-label">标签（使用空格或逗号隔开，至多 10 个）</div>
+    <input
+      class="field-input"
+      value="${esc(q.tags)}"
+      placeholder="例如：原创 治愈 神回"
+      oninput="state.quickEdit.tags = this.value"
+    />
+
+    ${
+      q.subjectTags.length
+        ? `<div class="edit-section-label">常用标签</div><div class="tag-cloud">${renderTagChips(q.subjectTags)}</div>`
+        : ""
+    }
+    ${
+      myTags.length
+        ? `<div class="edit-section-label">我的标签</div><div class="tag-cloud">${renderTagChips(myTags)}</div>`
+        : ""
+    }
+
+    <div class="edit-section-label">吐槽（${q.comment.length} / 380）</div>
+    <textarea
+      class="field-input"
+      rows="3"
+      maxlength="380"
+      placeholder="写下你的简短评价..."
+      oninput="state.quickEdit.comment = this.value"
+    >${esc(q.comment)}</textarea>
+
+    <div class="btn-row" style="margin-top:6px;">
+      <button class="btn-pill-sakura" ${q.saving ? "disabled" : ""} onclick="submitQuickEdit()">${q.saving ? "保存中..." : "保存"}</button>
+      <label class="muted" style="display:inline-flex;align-items:center;gap:5px;">
+        <input type="checkbox" ${q.private ? "checked" : ""} onchange="state.quickEdit.private = this.checked" />
+        仅自己可见
+      </label>
+      <button class="muted" style="margin-left:auto;font-size:12.5px;" onclick="const id=state.quickEdit.subjectId; closeQuickEditSheet(); openDetailSheet(id);">完整详情 ↗</button>
+    </div>
+  `;
+}
+
+async function submitQuickEdit() {
+  const q = state.quickEdit;
+  if (!state.settings.has_token) { toast("请先配置 Access Token", "error"); return; }
+  const tags = q.tags.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean).slice(0, 10);
+
+  q.saving = true;
+  renderQuickEditSheet();
+  try {
+    const res = await nativeCall("save_collection_review", q.subjectId, q.type, q.rate, q.comment, tags, q.private);
+    if (!res.ok) {
+      toast(res.error || "保存失败", "error");
+      return;
+    }
+    // Update local list immediately
+    const idx = state.collections.items.findIndex((x) => (x.subject_id || (x.subject && x.subject.id)) === q.subjectId);
+    if (idx >= 0) {
+      if (q.type !== state.collections.status) {
+        state.collections.items.splice(idx, 1);
+        state.collections.total = Math.max(0, state.collections.total - 1);
+      } else {
+        state.collections.items[idx] = {
+          ...state.collections.items[idx],
+          type: q.type,
+          rate: q.rate,
+          tags,
+          comment: q.comment,
+          private: q.private,
+        };
+      }
+    }
+    closeQuickEditSheet();
+    renderCollections();
+    toast("修改已保存到 Bangumi 🌸", "success");
+  } finally {
+    q.saving = false;
   }
 }
 
@@ -1244,6 +1455,7 @@ function bindEvents() {
   document.getElementById("btn-sheet-home").addEventListener("click", () => { closeComposeSheet(); openWeb("/", "Bangumi 首页"); });
 
   document.getElementById("ep-backdrop").addEventListener("click", closeEpSheet);
+  document.getElementById("edit-backdrop").addEventListener("click", closeQuickEditSheet);
   document.getElementById("btn-detail-close").addEventListener("click", closeDetailSheet);
   document.getElementById("detail-backdrop").addEventListener("click", closeDetailSheet);
   document.getElementById("btn-detail-blog").addEventListener("click", () => openWeb("/blog/create", "写长评日志"));
