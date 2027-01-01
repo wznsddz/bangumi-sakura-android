@@ -1744,6 +1744,7 @@ async function loadDiscover(reset = true) {
       tagBar.innerHTML = `<span class="badge-pill soft">标签筛选：#${esc(d.tag)}</span><button class="tl-meta-action" onclick="state.discover.tag=''; loadDiscover(true);">清除标签 ✕</button>`;
     } else {
       tagBar.hidden = true;
+      tagBar.innerHTML = "";
     }
   }
   if (!reset && d.loading) return;
