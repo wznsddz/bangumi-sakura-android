@@ -1,0 +1,289 @@
+package com.sakura.bangumi
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+class AndroidBridge(
+    private val activity: MainActivity,
+    private val webView: WebView,
+    private val config: AppConfig,
+    private val api: BangumiApiClient
+) {
+    private val executor = Executors.newFixedThreadPool(6)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val airingCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
+
+    @JavascriptInterface
+    fun invoke(callId: Int, method: String, argsJson: String) {
+        executor.execute {
+            val response = try {
+                val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                val data = dispatch(method, args)
+                JSONObject().put("ok", true).put("data", data)
+            } catch (e: BangumiApiException) {
+                JSONObject().put("ok", false).put("error", e.message).put("status_code", e.statusCode)
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("error", "内部错误：${e.message ?: e.javaClass.simpleName}").put("status_code", 500)
+            }
+            val quoted = JSONObject.quote(response.toString())
+            mainHandler.post {
+                webView.evaluateJavascript("window.__onNativeResult($callId, $quoted)", null)
+            }
+        }
+    }
+
+    private fun optNullableInt(args: JSONArray, index: Int): Int? {
+        if (index >= args.length() || args.isNull(index)) return null
+        val v = args.opt(index) ?: return null
+        return when (v) {
+            is Number -> v.toInt()
+            is String -> v.toIntOrNull()
+            else -> null
+        }
+    }
+
+    private fun optNullableLong(args: JSONArray, index: Int): Long? {
+        if (index >= args.length() || args.isNull(index)) return null
+        val v = args.opt(index) ?: return null
+        return when (v) {
+            is Number -> v.toLong()
+            is String -> v.toLongOrNull()
+            else -> null
+        }
+    }
+
+    private fun optNullableString(args: JSONArray, index: Int): String? {
+        if (index >= args.length() || args.isNull(index)) return null
+        return args.optString(index)
+    }
+
+    private fun ensureUsername(): String {
+        val cached = config.cachedUser.optString("username", "")
+        if (cached.isNotEmpty()) return cached
+        val me = api.getMe()
+        config.cachedUser = me
+        return me.optString("username", "")
+    }
+
+    private fun buildWebUrl(pathOrUrl: String): String {
+        if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) return pathOrUrl
+        val clean = if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl"
+        return "https://${config.domain}$clean"
+    }
+
+    private fun dispatch(method: String, args: JSONArray): Any {
+        return when (method) {
+            "get_settings" -> config.toPublicJson()
+
+            "set_theme" -> {
+                val theme = optNullableString(args, 0) ?: "light"
+                config.theme = theme
+                mainHandler.post { activity.applySystemBars(config.theme) }
+                config.toPublicJson()
+            }
+
+            "save_settings" -> {
+                optNullableString(args, 0)?.let {
+                    config.accessToken = it
+                    if (it.isBlank()) config.cachedUser = JSONObject()
+                }
+                optNullableString(args, 1)?.let { config.domain = it }
+                optNullableString(args, 2)?.let {
+                    config.theme = it
+                    mainHandler.post { activity.applySystemBars(config.theme) }
+                }
+                optNullableString(args, 3)?.let { config.userAgent = it }
+                optNullableString(args, 4)?.let { config.defaultLayout = it }
+                config.toPublicJson()
+            }
+
+            "verify_token" -> {
+                val overrideToken = optNullableString(args, 0)
+                if (!overrideToken.isNullOrBlank()) config.accessToken = overrideToken
+                val me = api.getMe()
+                config.cachedUser = me
+                JSONObject().put("user", me).put("settings", config.toPublicJson())
+            }
+
+            "clear_token" -> {
+                config.accessToken = ""
+                config.cachedUser = JSONObject()
+                airingCache.clear()
+                config.toPublicJson()
+            }
+
+            "get_collections" -> {
+                val subjectType = optNullableInt(args, 0)
+                val colType = optNullableInt(args, 1) ?: 3
+                val limit = optNullableInt(args, 2) ?: 30
+                val offset = optNullableInt(args, 3) ?: 0
+                val username = ensureUsername()
+                api.getCollections(username, subjectType, colType, limit, offset)
+            }
+
+            "get_airing_progress_batch" -> {
+                val arr = args.optJSONArray(0) ?: JSONArray()
+                val force = args.optBoolean(1, false)
+                val now = System.currentTimeMillis()
+                val ttl = 600_000L
+                val out = JSONObject()
+                val missing = mutableListOf<Int>()
+                for (i in 0 until arr.length()) {
+                    val sid = arr.optInt(i, 0)
+                    if (sid <= 0) continue
+                    val cached = airingCache[sid]
+                    if (!force && cached != null && (now - cached.first < ttl)) {
+                        out.put(sid.toString(), cached.second)
+                    } else {
+                        missing.add(sid)
+                    }
+                }
+                if (missing.isNotEmpty()) {
+                    val fetched = api.getAiringProgressBatch(missing)
+                    val keys = fetched.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = fetched.getJSONObject(k)
+                        k.toIntOrNull()?.let { airingCache[it] = now to v }
+                        out.put(k, v)
+                    }
+                }
+                out
+            }
+
+            "clear_airing_cache" -> {
+                airingCache.clear()
+                JSONObject().put("cleared", true)
+            }
+
+            "get_subject_bundle" -> {
+                val sid = optNullableInt(args, 0) ?: throw BangumiApiException("缺少条目 ID", 400)
+                val subject = api.getSubject(sid)
+                val episodes = api.getUserEpisodes(sid, 100, 0)
+                var collection: Any = JSONObject.NULL
+                if (config.accessToken.isNotEmpty()) {
+                    try {
+                        val uname = ensureUsername()
+                        collection = api.getUserSubjectCollection(uname, sid) ?: JSONObject.NULL
+                    } catch (_: Exception) {
+                        collection = JSONObject.NULL
+                    }
+                }
+                JSONObject()
+                    .put("subject", subject)
+                    .put("collection", collection)
+                    .put("episodes", episodes)
+            }
+
+            "get_subject_community" -> {
+                val sid = optNullableInt(args, 0) ?: 0
+                val tab = optNullableString(args, 1) ?: "comments"
+                val offset = optNullableInt(args, 2) ?: 0
+                api.getSubjectCommunity(sid, tab, offset)
+            }
+
+            "save_collection_review" -> {
+                val sid = optNullableInt(args, 0) ?: 0
+                val colType = optNullableInt(args, 1) ?: 3
+                val rate = optNullableInt(args, 2) ?: 0
+                val comment = optNullableString(args, 3) ?: ""
+                val tags = args.optJSONArray(4) ?: JSONArray()
+                val isPrivate = args.optBoolean(5, false)
+                api.upsertCollection(sid, colType, rate, comment, tags, isPrivate)
+            }
+
+            "set_episode_status" -> {
+                val epId = optNullableInt(args, 0) ?: 0
+                val statusType = optNullableInt(args, 1) ?: 0
+                val sid = optNullableInt(args, 2)
+                val res = api.setEpisodeStatus(epId, statusType)
+                if (sid != null) airingCache.remove(sid)
+                res
+            }
+
+            "batch_set_episodes" -> {
+                val sid = optNullableInt(args, 0) ?: 0
+                val idsArr = args.optJSONArray(1) ?: JSONArray()
+                val statusType = optNullableInt(args, 2) ?: 2
+                val ids = (0 until idsArr.length()).map { idsArr.getInt(it) }
+                val res = api.batchSetEpisodesStatus(sid, ids, statusType)
+                airingCache.remove(sid)
+                res
+            }
+
+            "quick_watch_next" -> {
+                val sid = optNullableInt(args, 0) ?: 0
+                val res = api.incrementNextEpisode(sid)
+                airingCache.remove(sid)
+                res
+            }
+
+            "get_timeline" -> {
+                val mode = optNullableString(args, 0) ?: "all"
+                val until = optNullableLong(args, 1)
+                val limit = optNullableInt(args, 2) ?: 20
+                val cat = optNullableInt(args, 3)
+                val username = if (mode == "me") ensureUsername() else config.cachedUser.optString("username", "")
+                api.getTimeline(mode, username, limit, until, cat)
+            }
+
+            "get_timeline_replies" -> {
+                val tid = optNullableLong(args, 0) ?: 0L
+                api.getTimelineReplies(tid)
+            }
+
+            "set_reaction" -> {
+                val kind = optNullableString(args, 0) ?: ""
+                val id = optNullableLong(args, 1) ?: 0L
+                val value = optNullableInt(args, 2)
+                api.setReaction(kind, id, value)
+            }
+
+            "search_subjects" -> {
+                val kw = optNullableString(args, 0) ?: ""
+                val stype = optNullableInt(args, 1)
+                val offset = optNullableInt(args, 2) ?: 0
+                if (kw.isBlank()) JSONObject().put("data", JSONArray()).put("total", 0)
+                else api.searchSubjects(kw, stype, 20, offset)
+            }
+
+            "get_calendar" -> api.getCalendar()
+
+            "test_connectivity" -> api.checkConnectivity()
+
+            "open_bangumi_window" -> {
+                val url = buildWebUrl(optNullableString(args, 0) ?: "/")
+                val title = optNullableString(args, 1) ?: "Bangumi"
+                mainHandler.post {
+                    val intent = Intent(activity, BangumiWebActivity::class.java)
+                        .putExtra(BangumiWebActivity.EXTRA_URL, url)
+                        .putExtra(BangumiWebActivity.EXTRA_TITLE, title)
+                    activity.startActivity(intent)
+                }
+                JSONObject().put("url", url)
+            }
+
+            "open_external_url" -> {
+                val url = buildWebUrl(optNullableString(args, 0) ?: "/")
+                mainHandler.post {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+                JSONObject().put("url", url)
+            }
+
+            else -> throw BangumiApiException("未知桥接方法：$method", 400)
+        }
+    }
+
+    fun shutdown() {
+        executor.shutdownNow()
+    }
+}

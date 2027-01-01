@@ -1,0 +1,754 @@
+package com.sakura.bangumi
+
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.time.LocalDate
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class BangumiApiException(
+    override val message: String,
+    val statusCode: Int = 0
+) : Exception(message)
+
+class BangumiApiClient(
+    private val config: AppConfig
+) {
+    companion object {
+        private const val API_V0_BASE = "https://api.bgm.tv"
+        private const val API_P1_BASE = "https://next.bgm.tv/p1"
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        private val TIMELINE_SUBJECT_VERBS = mapOf(
+            1 to "想读", 2 to "想看", 3 to "想听", 4 to "想玩",
+            5 to "读过", 6 to "看过", 7 to "听过", 8 to "玩过",
+            9 to "在读", 10 to "在看", 11 to "在听", 12 to "在玩",
+            13 to "搁置了", 14 to "抛弃了"
+        )
+    }
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private fun buildUrl(base: String, params: Map<String, String?> = emptyMap()): String {
+        val builder = base.toHttpUrl().newBuilder()
+        for ((k, v) in params) {
+            if (!v.isNullOrEmpty()) builder.addQueryParameter(k, v)
+        }
+        return builder.build().toString()
+    }
+
+    private fun requestRaw(
+        method: String,
+        url: String,
+        jsonBody: String? = null,
+        auth: Boolean = true,
+        timeoutSec: Long = 15
+    ): Pair<Int, String> {
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", config.userAgent)
+            .header("Accept", "application/json")
+
+        val token = config.accessToken
+        if (auth && token.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+
+        val body = jsonBody?.toRequestBody(JSON_MEDIA)
+        when (method.uppercase()) {
+            "GET" -> reqBuilder.get()
+            "HEAD" -> reqBuilder.head()
+            "POST" -> reqBuilder.post(body ?: "{}".toRequestBody(JSON_MEDIA))
+            "PUT" -> reqBuilder.put(body ?: "{}".toRequestBody(JSON_MEDIA))
+            "PATCH" -> reqBuilder.patch(body ?: "{}".toRequestBody(JSON_MEDIA))
+            "DELETE" -> if (body != null) reqBuilder.delete(body) else reqBuilder.delete()
+        }
+
+        val client = if (timeoutSec == 15L) httpClient else {
+            httpClient.newBuilder()
+                .connectTimeout(timeoutSec, TimeUnit.SECONDS)
+                .readTimeout(timeoutSec, TimeUnit.SECONDS)
+                .build()
+        }
+
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val text = resp.body?.string() ?: ""
+                return resp.code to text
+            }
+        } catch (e: IOException) {
+            throw BangumiApiException("网络请求失败：${e.message ?: "请检查网络连接或代理"}", 0)
+        }
+    }
+
+    private fun requestJson(
+        method: String,
+        url: String,
+        jsonBody: String? = null,
+        auth: Boolean = true
+    ): Any {
+        val (code, text) = requestRaw(method, url, jsonBody, auth)
+        if (code == 204) return JSONObject().put("ok", true)
+        if (code >= 400) {
+            var msg = "HTTP $code"
+            try {
+                val obj = JSONObject(text)
+                msg = obj.optString("description")
+                    .ifEmpty { obj.optString("title") }
+                    .ifEmpty { obj.optString("message") }
+                    .ifEmpty { msg }
+            } catch (_: Exception) {
+                if (text.isNotEmpty()) msg = "$msg: ${text.take(140)}"
+            }
+            if (code == 401) msg = "Access Token 无效或已过期，请在设置中重新配置。"
+            throw BangumiApiException(msg, code)
+        }
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return JSONObject()
+        return when {
+            trimmed.startsWith("[") -> JSONArray(trimmed)
+            trimmed.startsWith("{") -> JSONObject(trimmed)
+            else -> JSONObject().put("raw", trimmed)
+        }
+    }
+
+    fun getMe(): JSONObject {
+        if (config.accessToken.isEmpty()) {
+            throw BangumiApiException("尚未配置 Access Token。", 401)
+        }
+        return requestJson("GET", "$API_V0_BASE/v0/me") as JSONObject
+    }
+
+    fun getCollections(
+        username: String,
+        subjectType: Int?,
+        collectionType: Int?,
+        limit: Int = 30,
+        offset: Int = 0
+    ): JSONObject {
+        val params = mutableMapOf(
+            "limit" to limit.coerceIn(1, 50).toString(),
+            "offset" to offset.coerceAtLeast(0).toString()
+        )
+        if (subjectType != null && subjectType > 0) params["subject_type"] = subjectType.toString()
+        if (collectionType != null && collectionType > 0) params["type"] = collectionType.toString()
+        val url = buildUrl("$API_V0_BASE/v0/users/$username/collections", params)
+        return requestJson("GET", url) as JSONObject
+    }
+
+    fun getUserSubjectCollection(username: String, subjectId: Int): JSONObject? {
+        return try {
+            requestJson("GET", "$API_V0_BASE/v0/users/$username/collections/$subjectId") as JSONObject
+        } catch (e: BangumiApiException) {
+            if (e.statusCode == 404) null else throw e
+        }
+    }
+
+    fun upsertCollection(
+        subjectId: Int,
+        collectionType: Int?,
+        rate: Int?,
+        comment: String?,
+        tags: JSONArray?,
+        isPrivate: Boolean?
+    ): JSONObject {
+        if (config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先配置 Access Token 才能修改收藏和写评价。", 401)
+        }
+        val payload = JSONObject()
+        if (collectionType != null) payload.put("type", collectionType)
+        if (rate != null) payload.put("rate", rate.coerceIn(0, 10))
+        if (comment != null) payload.put("comment", comment)
+        if (tags != null) payload.put("tags", tags)
+        if (isPrivate != null) payload.put("private", isPrivate)
+        return requestJson(
+            "POST",
+            "$API_V0_BASE/v0/users/-/collections/$subjectId",
+            jsonBody = payload.toString()
+        ) as JSONObject
+    }
+
+    fun getSubject(subjectId: Int): JSONObject {
+        return requestJson("GET", "$API_V0_BASE/v0/subjects/$subjectId") as JSONObject
+    }
+
+    fun getUserEpisodes(subjectId: Int, limit: Int = 100, offset: Int = 0): JSONObject {
+        if (config.accessToken.isEmpty()) {
+            return wrapPublicEpisodes(subjectId, limit, offset)
+        }
+        return try {
+            val url = buildUrl(
+                "$API_V0_BASE/v0/users/-/collections/$subjectId/episodes",
+                mapOf("limit" to limit.toString(), "offset" to offset.toString())
+            )
+            requestJson("GET", url) as JSONObject
+        } catch (e: BangumiApiException) {
+            if (e.statusCode == 404) wrapPublicEpisodes(subjectId, limit, offset) else throw e
+        }
+    }
+
+    private fun wrapPublicEpisodes(subjectId: Int, limit: Int, offset: Int): JSONObject {
+        val url = buildUrl(
+            "$API_V0_BASE/v0/episodes",
+            mapOf("subject_id" to subjectId.toString(), "limit" to limit.toString(), "offset" to offset.toString())
+        )
+        val raw = requestJson("GET", url, auth = false) as JSONObject
+        val src = raw.optJSONArray("data") ?: JSONArray()
+        val wrapped = JSONArray()
+        for (i in 0 until src.length()) {
+            wrapped.put(JSONObject().put("episode", src.getJSONObject(i)).put("type", 0))
+        }
+        return JSONObject()
+            .put("data", wrapped)
+            .put("total", raw.optInt("total", wrapped.length()))
+            .put("uncollected", true)
+    }
+
+    fun setEpisodeStatus(episodeId: Int, statusType: Int): JSONObject {
+        if (config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先配置 Access Token 才能更新追番进度。", 401)
+        }
+        val body = JSONObject().put("type", statusType).toString()
+        return requestJson("PUT", "$API_V0_BASE/v0/users/-/collections/-/episodes/$episodeId", body) as JSONObject
+    }
+
+    fun batchSetEpisodesStatus(subjectId: Int, episodeIds: List<Int>, statusType: Int): JSONObject {
+        if (config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先配置 Access Token 才能批量更新进度。", 401)
+        }
+        if (episodeIds.isEmpty()) return JSONObject().put("ok", true).put("count", 0)
+        val arr = JSONArray()
+        episodeIds.forEach { arr.put(it) }
+        val body = JSONObject().put("episode_id", arr).put("type", statusType).toString()
+        return try {
+            requestJson("PATCH", "$API_V0_BASE/v0/users/-/collections/$subjectId/episodes", body)
+            JSONObject().put("ok", true).put("count", episodeIds.size)
+        } catch (e: BangumiApiException) {
+            if (e.statusCode in setOf(400, 404, 405, 422)) {
+                for (id in episodeIds) setEpisodeStatus(id, statusType)
+                JSONObject().put("ok", true).put("count", episodeIds.size).put("fallback", true)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    fun incrementNextEpisode(subjectId: Int): JSONObject {
+        val epsResp = getUserEpisodes(subjectId, 100, 0)
+        val items = epsResp.optJSONArray("data") ?: JSONArray()
+        val mainList = mutableListOf<JSONObject>()
+        val allList = mutableListOf<JSONObject>()
+        for (i in 0 until items.length()) {
+            val it = items.getJSONObject(i)
+            allList.add(it)
+            val ep = it.optJSONObject("episode")
+            if (ep != null && ep.optInt("type", 0) == 0) mainList.add(it)
+        }
+        val target = mainList.ifEmpty { allList }
+        for (it in target) {
+            if (it.optInt("type", 0) != 2) {
+                val ep = it.optJSONObject("episode") ?: continue
+                val epId = ep.optInt("id", 0)
+                if (epId > 0) {
+                    setEpisodeStatus(epId, 2)
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("episode_id", epId)
+                        .put("sort", ep.opt("sort"))
+                        .put("name", ep.optString("name_cn").ifEmpty { ep.optString("name") })
+                }
+            }
+        }
+        return JSONObject().put("ok", false).put("message", "当前所有正片章节都已标记看过！")
+    }
+
+    fun summarizeEpisodesAiring(episodesData: JSONArray): JSONObject {
+        val todayIso = LocalDate.now().toString()
+        var totalMain = 0
+        var airedCount = 0
+        var watchedAired = 0
+        var latestAiredSort: Double? = null
+        var nextAirdate = ""
+        val compactEps = JSONArray()
+
+        for (i in 0 until episodesData.length()) {
+            val item = episodesData.optJSONObject(i) ?: continue
+            val ep = item.optJSONObject("episode") ?: continue
+            if (ep.optInt("type", 0) != 0) continue
+            totalMain++
+
+            val airdate = ep.optString("airdate", "").trim()
+            val status = item.optInt("type", 0)
+            val sortVal = ep.optDouble("sort", Double.NaN)
+            val validDate = airdate.length == 10 && airdate[4] == '-' && airdate[7] == '-'
+            if (validDate) {
+                if (airdate <= todayIso) {
+                    airedCount++
+                    if (status == 2) watchedAired++
+                    if (!sortVal.isNaN() && (latestAiredSort == null || sortVal > latestAiredSort)) {
+                        latestAiredSort = sortVal
+                    }
+                } else if (nextAirdate.isEmpty() || airdate < nextAirdate) {
+                    nextAirdate = airdate
+                }
+            }
+
+            val epId = ep.optInt("id", 0)
+            if (epId > 0) {
+                compactEps.put(
+                    JSONObject()
+                        .put("id", epId)
+                        .put("sort", ep.opt("sort"))
+                        .put("ep_type", 0)
+                        .put("status", status)
+                        .put("airdate", airdate)
+                        .put("name", ep.optString("name_cn").ifEmpty { ep.optString("name") })
+                )
+            }
+        }
+
+        return JSONObject()
+            .put("total_main", totalMain)
+            .put("aired_count", airedCount)
+            .put("watched_aired", watchedAired)
+            .put("unwatched_aired", (airedCount - watchedAired).coerceAtLeast(0))
+            .put("latest_aired_sort", latestAiredSort?.let { if (it % 1.0 == 0.0) it.toInt() else it } ?: JSONObject.NULL)
+            .put("next_airdate", nextAirdate)
+            .put("episodes", compactEps)
+    }
+
+    fun getAiringProgressBatch(subjectIds: List<Int>): JSONObject {
+        val unique = subjectIds.distinct().take(30)
+        val result = JSONObject()
+        if (unique.isEmpty()) return result
+
+        val pool = Executors.newFixedThreadPool(6)
+        try {
+            val futures = unique.map { sid ->
+                pool.submit<Pair<Int, JSONObject?>> {
+                    try {
+                        val eps = getUserEpisodes(sid, 100, 0)
+                        sid to summarizeEpisodesAiring(eps.optJSONArray("data") ?: JSONArray())
+                    } catch (_: Exception) {
+                        sid to null
+                    }
+                }
+            }
+            for (f in futures) {
+                val (sid, summary) = f.get()
+                if (summary != null) result.put(sid.toString(), summary)
+            }
+        } finally {
+            pool.shutdown()
+        }
+        return result
+    }
+
+    fun searchSubjects(keyword: String, subjectType: Int?, limit: Int = 20, offset: Int = 0): JSONObject {
+        val body = JSONObject().put("keyword", keyword.trim())
+        if (subjectType != null && subjectType > 0) {
+            body.put("filter", JSONObject().put("type", JSONArray().put(subjectType)))
+        }
+        val url = buildUrl(
+            "$API_V0_BASE/v0/search/subjects",
+            mapOf("limit" to limit.coerceIn(1, 30).toString(), "offset" to offset.coerceAtLeast(0).toString())
+        )
+        return requestJson("POST", url, body.toString()) as JSONObject
+    }
+
+    fun getCalendar(): JSONArray {
+        return requestJson("GET", "$API_V0_BASE/calendar", auth = false) as JSONArray
+    }
+
+    fun getTimeline(mode: String, username: String, limit: Int = 20, until: Long? = null, cat: Int? = null): JSONArray {
+        val params = mutableMapOf("limit" to limit.coerceIn(1, 20).toString())
+        if (until != null && until > 0) params["until"] = until.toString()
+        if (cat != null && cat > 0) params["cat"] = cat.toString()
+
+        val url = if (mode == "me") {
+            if (username.isEmpty()) throw BangumiApiException("查看个人动态需要先配置 Access Token。", 401)
+            buildUrl("$API_P1_BASE/users/$username/timeline", params)
+        } else {
+            params["mode"] = if (mode == "friends") "friends" else "all"
+            buildUrl("$API_P1_BASE/timeline", params)
+        }
+
+        val raw = requestJson("GET", url, auth = (mode != "all" || config.accessToken.isNotEmpty()))
+        val arr = when (raw) {
+            is JSONArray -> raw
+            is JSONObject -> raw.optJSONArray("data") ?: JSONArray()
+            else -> JSONArray()
+        }
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val it = arr.optJSONObject(i) ?: continue
+            out.put(normalizeTimelineItem(it, config.domain))
+        }
+        return out
+    }
+
+    fun getTimelineReplies(timelineId: Long): JSONArray {
+        val raw = requestJson("GET", "$API_P1_BASE/timeline/$timelineId/replies", auth = config.accessToken.isNotEmpty())
+        return raw as? JSONArray ?: JSONArray()
+    }
+
+    fun setReaction(targetKind: String, targetId: Long, value: Int?): JSONObject {
+        if (config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先配置 Access Token（或在内置窗口登录后）才能贴表情。", 401)
+        }
+        val url = when (targetKind) {
+            "timeline" -> "$API_P1_BASE/timeline/$targetId/like"
+            "collect" -> "$API_P1_BASE/subjects/-/collects/$targetId/like"
+            "comment" -> "$API_P1_BASE/subjects/-/comments/$targetId/like"
+            else -> throw BangumiApiException("不支持的表态目标类型：$targetKind", 400)
+        }
+        return try {
+            if (value == null) {
+                requestJson("DELETE", url) as JSONObject
+            } else {
+                requestJson("PUT", url, JSONObject().put("value", value).toString()) as JSONObject
+            }
+        } catch (e: BangumiApiException) {
+            if (e.statusCode == 403) {
+                throw BangumiApiException(
+                    "当前 Access Token 缺少社区写入权限（write:topic），请点卡片的「去网页互动」在内置登录窗口贴表情或回复。",
+                    403
+                )
+            }
+            throw e
+        }
+    }
+
+    fun getSubjectCommunity(subjectId: Int, tab: String, offset: Int = 0): JSONObject {
+        val path = when (tab) {
+            "reviews" -> "reviews"
+            "topics" -> "topics"
+            else -> "comments"
+        }
+        val limit = if (tab == "reviews") 10 else 15
+        val url = buildUrl(
+            "$API_P1_BASE/subjects/$subjectId/$path",
+            mapOf("limit" to limit.toString(), "offset" to offset.toString())
+        )
+        return requestJson("GET", url, auth = config.accessToken.isNotEmpty()) as JSONObject
+    }
+
+    fun checkConnectivity(): JSONArray {
+        val targets = listOf(
+            "官方 API (api.bgm.tv)" to "$API_V0_BASE/calendar",
+            "动态/社区 API (next.bgm.tv)" to "$API_P1_BASE/timeline?limit=1",
+            "封面图床 (lain.bgm.tv)" to "https://lain.bgm.tv/img/no_icon_subject.png"
+        )
+        val out = JSONArray()
+        for ((name, url) in targets) {
+            val t0 = System.currentTimeMillis()
+            try {
+                var (code, _) = requestRaw("HEAD", url, auth = false, timeoutSec = 6)
+                if (code == 405) {
+                    val res = requestRaw("GET", url, auth = false, timeoutSec = 6)
+                    code = res.first
+                }
+                val ms = System.currentTimeMillis() - t0
+                out.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("ok", code in 200..399)
+                        .put("status", code)
+                        .put("latency_ms", ms)
+                )
+            } catch (e: Exception) {
+                val ms = System.currentTimeMillis() - t0
+                out.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("ok", false)
+                        .put("status", 0)
+                        .put("latency_ms", ms)
+                        .put("error", (e.message ?: "连接失败").take(90))
+                )
+            }
+        }
+        return out
+    }
+
+    private fun normalizeReactions(raw: JSONArray?): JSONArray {
+        val out = JSONArray()
+        if (raw == null) return out
+        for (i in 0 until raw.length()) {
+            val entry = raw.optJSONObject(i) ?: continue
+            val usersRaw = entry.optJSONArray("users") ?: continue
+            val users = JSONArray()
+            for (j in 0 until usersRaw.length()) {
+                val u = usersRaw.optJSONObject(j) ?: continue
+                val uname = u.optString("username", "")
+                users.put(
+                    JSONObject()
+                        .put("id", u.opt("id"))
+                        .put("username", uname)
+                        .put("nickname", u.optString("nickname").ifEmpty { uname })
+                )
+            }
+            if (users.length() > 0) {
+                out.put(JSONObject().put("value", entry.optInt("value", 0)).put("users", users))
+            }
+        }
+        return out
+    }
+
+    private fun normalizeTimelineItem(item: JSONObject, domain: String): JSONObject {
+        val cat = item.optInt("cat", 0)
+        val subType = item.optInt("type", 0)
+        val memo = item.optJSONObject("memo") ?: JSONObject()
+        val user = item.optJSONObject("user") ?: JSONObject()
+        val itemId = item.optLong("id", 0L)
+        val username = user.optString("username").ifEmpty { user.optString("id") }
+        val avatar = user.optJSONObject("avatar")
+
+        val out = JSONObject()
+            .put("id", itemId)
+            .put("cat", cat)
+            .put("type", subType)
+            .put("batch", item.optBoolean("batch", false))
+            .put("created_at", item.optLong("createdAt", 0L))
+            .put("replies", item.optInt("replies", 0))
+            .put("reactions", normalizeReactions(item.optJSONArray("reactions")))
+            .put("reaction_target", JSONObject.NULL)
+            .put("can_inline_replies", false)
+            .put("source", item.optJSONObject("source")?.optString("name", "") ?: "")
+            .put(
+                "user",
+                JSONObject()
+                    .put("id", user.opt("id"))
+                    .put("username", username)
+                    .put("nickname", user.optString("nickname").ifEmpty { username.ifEmpty { "匿名用户" } })
+                    .put("avatar", avatar?.optString("medium")?.ifEmpty { avatar.optString("small") } ?: "")
+            )
+            .put("action_text", "发布了新动态")
+            .put("text", "")
+            .put("rate", 0)
+            .put("subjects", JSONArray())
+            .put("blog", JSONObject.NULL)
+            .put("index", JSONObject.NULL)
+            .put("monos", JSONArray())
+            .put("web_url", if (username.isNotEmpty()) "https://$domain/user/$username/timeline" else "https://$domain/timeline")
+            .put("reply_url", if (username.isNotEmpty()) "https://$domain/user/$username/timeline" else "https://$domain/timeline")
+
+        when (cat) {
+            3 -> {
+                val subjList = memo.optJSONArray("subject")
+                if (subjList != null) {
+                    out.put("action_text", TIMELINE_SUBJECT_VERBS[subType] ?: "收藏了")
+                    val cards = JSONArray()
+                    val comments = mutableListOf<String>()
+                    var rate = 0
+                    var collectId = 0L
+                    for (i in 0 until subjList.length()) {
+                        val entry = subjList.optJSONObject(i) ?: continue
+                        val subj = entry.optJSONObject("subject") ?: JSONObject()
+                        val imgs = subj.optJSONObject("images")
+                        cards.put(
+                            JSONObject()
+                                .put("id", subj.optInt("id", 0))
+                                .put("name", subj.optString("nameCN").ifEmpty { subj.optString("name") })
+                                .put("name_orig", subj.optString("name"))
+                                .put("type", subj.optInt("type", 0))
+                                .put("cover", imgs?.optString("common")?.ifEmpty { imgs.optString("medium") } ?: "")
+                                .put("score", subj.optJSONObject("rating")?.optDouble("score", 0.0) ?: 0.0)
+                        )
+                        val c = entry.optString("comment", "")
+                        if (c.isNotEmpty()) comments.add(c)
+                        if (rate == 0) rate = entry.optInt("rate", 0)
+                        if (collectId == 0L) collectId = entry.optLong("collectID", 0L)
+                    }
+                    out.put("subjects", cards)
+                    out.put("text", comments.joinToString("\n"))
+                    out.put("rate", rate)
+                    if (collectId > 0L) {
+                        out.put("reaction_target", JSONObject().put("kind", "collect").put("id", collectId))
+                    }
+                    if (cards.length() > 0) {
+                        val firstId = cards.getJSONObject(0).optInt("id", 0)
+                        if (firstId > 0) out.put("web_url", "https://$domain/subject/$firstId")
+                    }
+                    if (username.isNotEmpty()) {
+                        out.put("reply_url", "https://$domain/user/$username/timeline?type=subject")
+                    }
+                }
+            }
+            4 -> {
+                val prog = memo.optJSONObject("progress")
+                val single = prog?.optJSONObject("single")
+                val batch = prog?.optJSONObject("batch")
+                if (single != null) {
+                    val ep = single.optJSONObject("episode") ?: JSONObject()
+                    val subj = single.optJSONObject("subject") ?: JSONObject()
+                    val imgs = subj.optJSONObject("images")
+                    val verb = when (subType) { 1 -> "想看"; 2 -> "看过"; 3 -> "抛弃"; else -> "更新了" }
+                    val sortStr = ep.optString("sort", "")
+                    val epName = ep.optString("nameCN").ifEmpty { ep.optString("name") }
+                    out.put("action_text", "$verb ep.$sortStr $epName".trim())
+                    val sid = subj.optInt("id", 0)
+                    if (sid > 0) {
+                        out.put(
+                            "subjects",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", sid)
+                                    .put("name", subj.optString("nameCN").ifEmpty { subj.optString("name") })
+                                    .put("cover", imgs?.optString("common")?.ifEmpty { imgs.optString("medium") } ?: "")
+                                    .put("score", subj.optJSONObject("rating")?.optDouble("score", 0.0) ?: 0.0)
+                            )
+                        )
+                        out.put("web_url", "https://$domain/subject/$sid")
+                    }
+                    val eid = ep.optInt("id", 0)
+                    if (eid > 0) out.put("reply_url", "https://$domain/ep/$eid")
+                } else if (batch != null) {
+                    val subj = batch.optJSONObject("subject") ?: JSONObject()
+                    val imgs = subj.optJSONObject("images")
+                    val total = batch.optString("epsTotal", "?")
+                    val upd = batch.optString("epsUpdate", "")
+                    out.put("action_text", if (upd.isNotEmpty()) "完成了 $upd/$total 话" else "更新了收视进度（共 $total 话）")
+                    val sid = subj.optInt("id", 0)
+                    if (sid > 0) {
+                        out.put(
+                            "subjects",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", sid)
+                                    .put("name", subj.optString("nameCN").ifEmpty { subj.optString("name") })
+                                    .put("cover", imgs?.optString("common")?.ifEmpty { imgs.optString("medium") } ?: "")
+                                    .put("score", subj.optJSONObject("rating")?.optDouble("score", 0.0) ?: 0.0)
+                            )
+                        )
+                        out.put("web_url", "https://$domain/subject/$sid")
+                        out.put("reply_url", "https://$domain/subject/$sid")
+                    }
+                }
+            }
+            5 -> {
+                val st = memo.optJSONObject("status")
+                if (st != null) {
+                    val tsukkomi = st.optString("tsukkomi", "")
+                    val sign = st.optString("sign", "")
+                    val nickname = st.optJSONObject("nickname")
+                    when {
+                        tsukkomi.isNotEmpty() -> {
+                            out.put("action_text", "吐槽道")
+                            out.put("text", tsukkomi)
+                            if (itemId > 0L) {
+                                out.put("reaction_target", JSONObject().put("kind", "timeline").put("id", itemId))
+                                out.put("can_inline_replies", true)
+                            }
+                        }
+                        sign.isNotEmpty() -> {
+                            out.put("action_text", "更新了签名")
+                            out.put("text", sign)
+                        }
+                        nickname != null -> {
+                            out.put("action_text", "修改了昵称：${nickname.optString("before")} → ${nickname.optString("after")}")
+                        }
+                        else -> out.put("action_text", "更新了状态")
+                    }
+                    if (itemId > 0L && username.isNotEmpty()) {
+                        out.put("reply_url", "https://$domain/user/$username/timeline/status/$itemId")
+                    }
+                }
+            }
+            6 -> {
+                val blog = memo.optJSONObject("blog")
+                if (blog != null) {
+                    val bid = blog.optInt("id", 0)
+                    out.put("action_text", "发表了新日志")
+                    out.put(
+                        "blog",
+                        JSONObject()
+                            .put("id", bid)
+                            .put("title", blog.optString("title").ifEmpty { "无标题日志" })
+                            .put("summary", blog.optString("summary"))
+                            .put("icon", blog.optString("icon"))
+                            .put("replies", blog.optInt("replies", 0))
+                    )
+                    if (bid > 0) {
+                        out.put("web_url", "https://$domain/blog/$bid")
+                        out.put("reply_url", "https://$domain/blog/$bid")
+                    }
+                }
+            }
+            7 -> {
+                val idx = memo.optJSONObject("index")
+                if (idx != null) {
+                    val iid = idx.optInt("id", 0)
+                    out.put("action_text", "更新了目录")
+                    out.put(
+                        "index",
+                        JSONObject()
+                            .put("id", iid)
+                            .put("title", idx.optString("title").ifEmpty { "未命名目录" })
+                            .put("total", idx.optInt("total", 0))
+                    )
+                    if (iid > 0) {
+                        out.put("web_url", "https://$domain/index/$iid")
+                        out.put("reply_url", "https://$domain/index/$iid")
+                    }
+                }
+            }
+            8 -> {
+                val mono = memo.optJSONObject("mono")
+                if (mono != null) {
+                    out.put("action_text", if (subType == 1) "收藏了角色/人物" else "更新了角色/人物")
+                    val monos = JSONArray()
+                    val chars = mono.optJSONArray("characters") ?: JSONArray()
+                    for (i in 0 until chars.length()) {
+                        val c = chars.optJSONObject(i) ?: continue
+                        val cid = c.optInt("id", 0)
+                        val imgs = c.optJSONObject("images")
+                        monos.put(
+                            JSONObject()
+                                .put("kind", "character")
+                                .put("id", cid)
+                                .put("name", c.optString("nameCN").ifEmpty { c.optString("name") })
+                                .put("image", imgs?.optString("medium")?.ifEmpty { imgs.optString("small") } ?: "")
+                                .put("url", "https://$domain/character/$cid")
+                        )
+                    }
+                    val persons = mono.optJSONArray("persons") ?: JSONArray()
+                    for (i in 0 until persons.length()) {
+                        val p = persons.optJSONObject(i) ?: continue
+                        val pid = p.optInt("id", 0)
+                        val imgs = p.optJSONObject("images")
+                        monos.put(
+                            JSONObject()
+                                .put("kind", "person")
+                                .put("id", pid)
+                                .put("name", p.optString("nameCN").ifEmpty { p.optString("name") })
+                                .put("image", imgs?.optString("medium")?.ifEmpty { imgs.optString("small") } ?: "")
+                                .put("url", "https://$domain/person/$pid")
+                        )
+                    }
+                    out.put("monos", monos)
+                    if (monos.length() > 0) {
+                        val firstUrl = monos.getJSONObject(0).optString("url")
+                        out.put("web_url", firstUrl)
+                        out.put("reply_url", firstUrl)
+                    }
+                }
+            }
+            1 -> {
+                val dailyMap = mapOf(1 to "注册了 Bangumi", 2 to "添加了新好友", 3 to "加入了小组", 4 to "创建了小组", 5 to "加入了乐园")
+                out.put("action_text", dailyMap[subType] ?: "进行了一次日常操作")
+            }
+        }
+        return out
+    }
+}

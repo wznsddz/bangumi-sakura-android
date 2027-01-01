@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Bangumi 樱花</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="mobile-app">
+    <!-- Top App Bar -->
+    <header class="app-bar">
+      <div class="app-bar-left">
+        <span class="sakura-dot">🌸</span>
+        <h1 id="topbar-title">追番</h1>
+      </div>
+      <div class="app-bar-actions">
+        <button class="icon-btn" id="btn-quick-compose" title="发吐槽 / 写日志">✍️</button>
+        <button class="icon-btn" id="btn-theme-toggle" title="切换深浅主题">🌙</button>
+        <button class="icon-btn" id="btn-refresh" title="刷新">↻</button>
+      </div>
+    </header>
+
+    <!-- Scrollable Main Content -->
+    <main class="main-scroll" id="main-scroll">
+      <!-- TAB 1: 追番 -->
+      <section class="tab-view active" id="view-collections">
+        <div class="chip-scroll-row" id="subject-type-row">
+          <button class="chip active" data-subject-type="0">全部</button>
+          <button class="chip" data-subject-type="2">动画</button>
+          <button class="chip" data-subject-type="6">三次元</button>
+          <button class="chip" data-subject-type="1">书籍</button>
+          <button class="chip" data-subject-type="4">游戏</button>
+          <button class="chip" data-subject-type="3">音乐</button>
+        </div>
+
+        <div class="subbar-row">
+          <div class="chip-scroll-row compact" id="collection-status-row">
+            <button class="chip-tab active" data-status="3">在看</button>
+            <button class="chip-tab" data-status="1">想看</button>
+            <button class="chip-tab" data-status="2">看过</button>
+            <button class="chip-tab" data-status="4">搁置</button>
+            <button class="chip-tab" data-status="5">抛弃</button>
+          </div>
+          <button class="layout-toggle-btn" id="btn-toggle-layout" title="切换格子/卡片视图">格子</button>
+        </div>
+
+        <div class="weekday-strip" id="collection-weekday-strip"></div>
+
+        <div id="collections-container"></div>
+        <div class="more-wrap" id="collections-more-wrap" hidden>
+          <button class="btn-outline" id="btn-collections-more">加载更多</button>
+        </div>
+      </section>
+
+      <!-- TAB 2: 每日新番（紧凑小窗同款） -->
+      <section class="tab-view" id="view-calendar">
+        <div class="calendar-day-bar" id="calendar-day-bar">
+          <button class="day-pill" data-day="1">一</button>
+          <button class="day-pill" data-day="2">二</button>
+          <button class="day-pill" data-day="3">三</button>
+          <button class="day-pill" data-day="4">四</button>
+          <button class="day-pill" data-day="5">五</button>
+          <button class="day-pill" data-day="6">六</button>
+          <button class="day-pill" data-day="7">日</button>
+        </div>
+        <div class="calendar-meta-bar">
+          <span id="calendar-date-label">每日放送表</span>
+          <span id="calendar-count-label">共 0 部</span>
+        </div>
+        <div id="calendar-container" class="compact-list"></div>
+      </section>
+
+      <!-- TAB 3: 动态 -->
+      <section class="tab-view" id="view-timeline">
+        <div class="subbar-row">
+          <div class="seg-control" id="timeline-mode-seg">
+            <button class="seg-btn active" data-mode="all">全站</button>
+            <button class="seg-btn" data-mode="friends">好友</button>
+            <button class="seg-btn" data-mode="me">我的</button>
+          </div>
+          <button class="btn-soft btn-xs" id="btn-tl-open-web">🌐 网页动态</button>
+        </div>
+
+        <div class="chip-scroll-row compact" id="timeline-cat-row" style="margin-bottom:10px;">
+          <button class="chip-tab active" data-cat="">全部</button>
+          <button class="chip-tab" data-cat="5">吐槽</button>
+          <button class="chip-tab" data-cat="3">收藏</button>
+          <button class="chip-tab" data-cat="4">进度</button>
+          <button class="chip-tab" data-cat="6">日志</button>
+        </div>
+
+        <div id="timeline-container" class="timeline-list"></div>
+        <div class="more-wrap" id="timeline-more-wrap" hidden>
+          <button class="btn-outline" id="btn-timeline-more">加载更早动态</button>
+        </div>
+      </section>
+
+      <!-- TAB 4: 搜索 -->
+      <section class="tab-view" id="view-search">
+        <div class="search-box">
+          <input type="search" id="search-input" placeholder="搜索动画、书籍、游戏、音乐..." autocomplete="off" />
+          <select id="search-type">
+            <option value="">全部</option>
+            <option value="2">动画</option>
+            <option value="1">书籍</option>
+            <option value="4">游戏</option>
+            <option value="3">音乐</option>
+            <option value="6">三次元</option>
+          </select>
+          <button class="btn-primary btn-sm" id="btn-search-go">搜</button>
+        </div>
+        <div id="search-container" class="search-results"></div>
+        <div class="more-wrap" id="search-more-wrap" hidden>
+          <button class="btn-outline" id="btn-search-more">加载更多</button>
+        </div>
+      </section>
+
+      <!-- TAB 5: 我的 / 设置 -->
+      <section class="tab-view" id="view-settings">
+        <div class="profile-banner" id="profile-banner">
+          <div class="profile-avatar placeholder" id="profile-avatar">🌸</div>
+          <div class="profile-info">
+            <div class="profile-name" id="profile-name">未连接 Bangumi 账号</div>
+            <div class="profile-sub" id="profile-sub">配置 Access Token 同步你的追番与好友动态</div>
+          </div>
+        </div>
+
+        <div class="card-block">
+          <div class="card-block-head">
+            <h3>🔑 Access Token 授权</h3>
+            <span class="badge-pill" id="token-status-badge">未连接</span>
+          </div>
+          <p class="card-desc">用于原生追番看板、一键点格子、打分短评与好友动态。</p>
+          <input
+            type="password"
+            class="field-input"
+            id="input-token"
+            placeholder="粘贴从 next.bgm.tv/demo/access-token 生成的 Token"
+            autocomplete="off"
+          />
+          <div class="field-hint" id="token-hint"></div>
+          <div class="btn-row">
+            <button class="btn-primary" id="btn-verify-token">保存并验证</button>
+            <button class="btn-soft" id="btn-get-token">打开申请页</button>
+            <button class="btn-ghost-danger" id="btn-clear-token">清除</button>
+          </div>
+        </div>
+
+        <div class="card-block">
+          <div class="card-block-head">
+            <h3>🌐 内置共享登录态窗口</h3>
+          </div>
+          <p class="card-desc">用于写日志、发时间线吐槽、回复好友评论并通过 Cloudflare Turnstile 人机验证，登录一次即可长期保持。</p>
+          <div class="btn-row wrap">
+            <button class="btn-primary" id="btn-open-login">登录 Bangumi</button>
+            <button class="btn-soft" id="btn-open-blog">✍️ 写日志</button>
+            <button class="btn-soft" id="btn-open-say">💬 发吐槽</button>
+            <button class="btn-soft" id="btn-open-space">👤 我的主页</button>
+          </div>
+        </div>
+
+        <div class="card-block">
+          <div class="card-block-head">
+            <h3>⚙️ 偏好与网络检测</h3>
+          </div>
+          <div class="form-row">
+            <label for="select-domain">主站域名</label>
+            <select class="field-input" id="select-domain">
+              <option value="bgm.tv">bgm.tv（推荐）</option>
+              <option value="bangumi.tv">bangumi.tv</option>
+              <option value="chii.in">chii.in</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="select-theme">主题外观</label>
+            <select class="field-input" id="select-theme">
+              <option value="light">🌸 樱花粉浅色</option>
+              <option value="dark">🌙 樱花粉深色</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="select-layout">追番默认视图</label>
+            <select class="field-input" id="select-layout">
+              <option value="board">按星期平铺点格子</option>
+              <option value="grid">海报卡片列表</option>
+            </select>
+          </div>
+          <div class="btn-row wrap">
+            <button class="btn-primary" id="btn-save-prefs">保存设置</button>
+            <button class="btn-soft" id="btn-test-conn">📶 测试连通性</button>
+          </div>
+          <div id="conn-result" class="conn-list" hidden></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="底部导航">
+      <button class="bnav-item active" data-tab="collections">
+        <span class="bnav-icon">📺</span>
+        <span>追番</span>
+      </button>
+      <button class="bnav-item" data-tab="calendar">
+        <span class="bnav-icon">📅</span>
+        <span>新番</span>
+      </button>
+      <button class="bnav-item" data-tab="timeline">
+        <span class="bnav-icon">🫧</span>
+        <span>动态</span>
+      </button>
+      <button class="bnav-item" data-tab="search">
+        <span class="bnav-icon">🔍</span>
+        <span>搜索</span>
+      </button>
+      <button class="bnav-item" data-tab="settings">
+        <span class="bnav-icon">👤</span>
+        <span>我的</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Quick Compose Sheet -->
+  <div class="sheet-backdrop" id="compose-backdrop" hidden></div>
+  <div class="bottom-sheet" id="compose-sheet" hidden>
+    <div class="sheet-handle"></div>
+    <div class="sheet-title">快捷社区发布</div>
+    <div class="sheet-action-grid">
+      <button class="sheet-big-btn" id="btn-sheet-say">💬 发时间线吐槽</button>
+      <button class="sheet-big-btn" id="btn-sheet-blog">✍️ 写新日志</button>
+      <button class="sheet-big-btn" id="btn-sheet-home">🌐 打开 Bangumi 首页</button>
+    </div>
+  </div>
+
+  <!-- Episode Action Bottom Sheet -->
+  <div class="sheet-backdrop" id="ep-backdrop" hidden></div>
+  <div class="bottom-sheet" id="ep-sheet" hidden>
+    <div class="sheet-handle"></div>
+    <div id="ep-sheet-content"></div>
+  </div>
+
+  <!-- Subject Detail Full Sheet -->
+  <div class="sheet-backdrop" id="detail-backdrop" hidden></div>
+  <div class="full-sheet" id="detail-sheet" hidden>
+    <header class="detail-bar">
+      <button class="icon-btn" id="btn-detail-close" title="返回">←</button>
+      <h2 id="detail-title">条目详情</h2>
+      <div class="detail-bar-right">
+        <button class="icon-btn" id="btn-detail-blog" title="写长评日志">✍️</button>
+        <button class="icon-btn" id="btn-detail-web" title="内置窗口打开">🌐</button>
+      </div>
+    </header>
+    <div class="detail-scroll" id="detail-body"></div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast-wrap" id="toast-wrap"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
