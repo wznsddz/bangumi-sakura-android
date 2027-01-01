@@ -656,6 +656,7 @@ class BangumiApiClient(
             "timeline" -> "$API_P1_BASE/timeline/$targetId/like"
             "collect" -> "$API_P1_BASE/subjects/-/collects/$targetId/like"
             "comment" -> "$API_P1_BASE/subjects/-/comments/$targetId/like"
+            "ep_comment" -> "$API_P1_BASE/episodes/-/comments/$targetId/like"
             else -> throw BangumiApiException("不支持的表态目标类型：$targetKind", 400)
         }
         return try {
@@ -687,6 +688,111 @@ class BangumiApiClient(
             mapOf("limit" to limit.toString(), "offset" to offset.toString())
         )
         return requestJson("GET", url, auth = config.accessToken.isNotEmpty()) as JSONObject
+    }
+
+    fun getEpisodeBundle(episodeId: Long): JSONObject {
+        val epFut = detailPool.submit<JSONObject?> {
+            try { withRetry { requestJson("GET", "$API_P1_BASE/episodes/$episodeId", auth = config.accessToken.isNotEmpty()) as JSONObject } }
+            catch (_: Exception) { null }
+        }
+        val commFut = detailPool.submit<JSONArray> {
+            withRetry {
+                requestJson("GET", "$API_P1_BASE/episodes/$episodeId/comments", auth = config.accessToken.isNotEmpty()) as? JSONArray ?: JSONArray()
+            }
+        }
+        val ep = epFut.get() ?: JSONObject().put("id", episodeId)
+        val comments = commFut.get()
+        return JSONObject().put("episode", ep).put("comments", comments)
+    }
+
+    fun getBlogBundle(blogId: Long): JSONObject {
+        val blogFut = detailPool.submit<JSONObject> {
+            withRetry { requestJson("GET", "$API_P1_BASE/blogs/$blogId", auth = config.accessToken.isNotEmpty()) as JSONObject }
+        }
+        val commFut = detailPool.submit<JSONArray> {
+            try {
+                withRetry {
+                    requestJson("GET", "$API_P1_BASE/blogs/$blogId/comments", auth = config.accessToken.isNotEmpty()) as? JSONArray ?: JSONArray()
+                }
+            } catch (_: Exception) {
+                JSONArray()
+            }
+        }
+        return JSONObject().put("blog", blogFut.get()).put("comments", commFut.get())
+    }
+
+    fun getSubjectTopic(topicId: Long): JSONObject {
+        return withRetry {
+            requestJson("GET", "$API_P1_BASE/subjects/-/topics/$topicId", auth = config.accessToken.isNotEmpty()) as JSONObject
+        }
+    }
+
+    fun getGroupTopics(limit: Int = 20, offset: Int = 0): JSONObject {
+        val url = buildUrl(
+            "$API_P1_BASE/groups/-/topics",
+            mapOf("mode" to "all", "limit" to limit.coerceIn(1, 30).toString(), "offset" to offset.coerceAtLeast(0).toString())
+        )
+        return withRetry {
+            requestJson("GET", url, auth = config.accessToken.isNotEmpty()) as JSONObject
+        }
+    }
+
+    fun getGroupTopic(topicId: Long): JSONObject {
+        return withRetry {
+            requestJson("GET", "$API_P1_BASE/groups/-/topics/$topicId", auth = config.accessToken.isNotEmpty()) as JSONObject
+        }
+    }
+
+    fun createTimelineSay(content: String, turnstileToken: String): JSONObject {
+        val useCookie = hasNextSessionCookie()
+        if (!useCookie && config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后才能发布时间线吐槽。", 401)
+        }
+        val payload = JSONObject()
+            .put("content", content)
+            .put("turnstileToken", turnstileToken)
+            .toString()
+        return try {
+            requestJson("POST", "$API_P1_BASE/timeline", payload, auth = true, useSessionCookie = useCookie) as JSONObject
+        } catch (e: BangumiApiException) {
+            if (e.statusCode == 401 || e.statusCode == 403) {
+                throw BangumiApiException("发布权限不足或未登录新站会话，请先在「我的 → 登录 Bangumi」登录一次再试。", e.statusCode)
+            }
+            throw e
+        }
+    }
+
+    fun createReaderReply(
+        kind: String,
+        targetId: Long,
+        content: String,
+        replyTo: Long = 0L,
+        turnstileToken: String
+    ): JSONObject {
+        val useCookie = hasNextSessionCookie()
+        if (!useCookie && config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后才能发表回复。", 401)
+        }
+        val url = when (kind) {
+            "episode" -> "$API_P1_BASE/episodes/$targetId/comments"
+            "blog" -> "$API_P1_BASE/blogs/$targetId/comments"
+            "subject_topic" -> "$API_P1_BASE/subjects/-/topics/$targetId/replies"
+            "group_topic" -> "$API_P1_BASE/groups/-/topics/$targetId/replies"
+            else -> throw BangumiApiException("不支持的回复类型：$kind", 400)
+        }
+        val payload = JSONObject()
+            .put("content", content)
+            .put("replyTo", replyTo)
+            .put("turnstileToken", turnstileToken)
+            .toString()
+        return try {
+            requestJson("POST", url, payload, auth = true, useSessionCookie = useCookie) as JSONObject
+        } catch (e: BangumiApiException) {
+            if (e.statusCode == 401 || e.statusCode == 403) {
+                throw BangumiApiException("回复权限不足或未登录新站会话，请先在「我的 → 登录 Bangumi」登录一次再试。", e.statusCode)
+            }
+            throw e
+        }
     }
 
     fun checkConnectivity(): JSONArray {

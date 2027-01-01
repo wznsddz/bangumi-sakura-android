@@ -78,8 +78,9 @@
             <button class="seg-btn active" data-mode="all">全站</button>
             <button class="seg-btn" data-mode="friends">好友</button>
             <button class="seg-btn" data-mode="me">我的</button>
+            <button class="seg-btn" data-mode="rakuen">超展开</button>
           </div>
-          <button class="btn-soft btn-xs" id="btn-tl-open-web">🌐 网页动态</button>
+          <button class="btn-soft btn-xs" id="btn-tl-open-web">🌐 网页</button>
         </div>
 
         <div class="chip-scroll-row compact" id="timeline-cat-row" style="margin-bottom:10px;">
@@ -260,6 +261,56 @@
       </div>
     </header>
     <div class="detail-scroll" id="detail-body"></div>
+  </div>
+
+  <!-- Native Timeline Say Composer Sheet -->
+  <div class="sheet-backdrop" id="say-backdrop" hidden></div>
+  <div class="bottom-sheet" id="say-sheet" hidden>
+    <div class="sheet-handle"></div>
+    <div class="edit-sheet-head">
+      <div class="edit-sheet-title">💬 发时间线吐槽</div>
+      <button class="icon-btn" id="btn-say-close" title="关闭">✕</button>
+    </div>
+    <textarea
+      class="field-input"
+      id="say-textarea"
+      rows="4"
+      maxlength="380"
+      placeholder="此刻在想什么？发一条时间线吐槽吧..."
+    ></textarea>
+    <div class="btn-row" style="justify-content:space-between;margin-top:4px;">
+      <span class="muted" id="say-counter">0 / 380</span>
+      <div class="btn-row">
+        <button class="muted" style="font-size:12.5px;" id="btn-say-web">网页版 ↗</button>
+        <button class="btn-pill-sakura" id="btn-say-submit">发布吐槽</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native Community Reader Full Sheet (Episode / Blog / Topic) -->
+  <div class="sheet-backdrop reader-backdrop" id="reader-backdrop" hidden></div>
+  <div class="full-sheet reader-sheet" id="reader-sheet" hidden>
+    <header class="detail-bar">
+      <button class="icon-btn" id="btn-reader-close" title="返回">←</button>
+      <h2 id="reader-title">讨论详情</h2>
+      <div class="detail-bar-right">
+        <button class="icon-btn" id="btn-reader-refresh" title="刷新">↻</button>
+        <button class="icon-btn" id="btn-reader-web" title="内置窗口打开">🌐</button>
+      </div>
+    </header>
+    <div class="detail-scroll" id="reader-body"></div>
+    <div class="reader-composer" id="reader-composer" hidden>
+      <div class="tl-reply-target-hint" id="reader-reply-hint" hidden></div>
+      <div class="reader-composer-row">
+        <textarea id="reader-reply-input" rows="1" placeholder="写下你的吐槽或回复..."></textarea>
+        <button class="btn-pill-sakura btn-sm" id="btn-reader-send">发送</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox -->
+  <div class="img-lightbox" id="img-lightbox" hidden>
+    <img id="img-lightbox-img" alt="" referrerpolicy="no-referrer" />
   </div>
 
   <!-- Native User Profile Full Sheet -->

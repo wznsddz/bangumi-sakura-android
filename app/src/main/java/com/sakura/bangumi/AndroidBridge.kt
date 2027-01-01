@@ -254,6 +254,63 @@ class AndroidBridge(
                 api.getSubjectCommunity(sid, tab, offset)
             }
 
+            "get_episode_bundle" -> {
+                val epId = optNullableLong(args, 0) ?: throw BangumiApiException("缺少章节 ID", 400)
+                api.getEpisodeBundle(epId)
+            }
+
+            "get_blog_bundle" -> {
+                val blogId = optNullableLong(args, 0) ?: throw BangumiApiException("缺少日志 ID", 400)
+                api.getBlogBundle(blogId)
+            }
+
+            "get_subject_topic" -> {
+                val topicId = optNullableLong(args, 0) ?: throw BangumiApiException("缺少讨论 ID", 400)
+                api.getSubjectTopic(topicId)
+            }
+
+            "get_group_topics" -> {
+                val limit = optNullableInt(args, 0) ?: 20
+                val offset = optNullableInt(args, 1) ?: 0
+                api.getGroupTopics(limit, offset)
+            }
+
+            "get_group_topic" -> {
+                val topicId = optNullableLong(args, 0) ?: throw BangumiApiException("缺少小组话题 ID", 400)
+                api.getGroupTopic(topicId)
+            }
+
+            "create_timeline_say" -> {
+                val content = (optNullableString(args, 0) ?: "").trim()
+                if (content.isEmpty()) throw BangumiApiException("吐槽内容不能为空", 400)
+                if (!api.hasNextSessionCookie() && config.accessToken.isEmpty()) {
+                    throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后再发吐槽。", 401)
+                }
+                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark")
+                if (token.isNullOrBlank()) {
+                    JSONObject().put("cancelled", true)
+                } else {
+                    api.createTimelineSay(content, token)
+                }
+            }
+
+            "create_reader_reply" -> {
+                val kind = optNullableString(args, 0) ?: ""
+                val targetId = optNullableLong(args, 1) ?: throw BangumiApiException("缺少目标 ID", 400)
+                val content = (optNullableString(args, 2) ?: "").trim()
+                val replyTo = optNullableLong(args, 3) ?: 0L
+                if (content.isEmpty()) throw BangumiApiException("回复内容不能为空", 400)
+                if (!api.hasNextSessionCookie() && config.accessToken.isEmpty()) {
+                    throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后再发表回复。", 401)
+                }
+                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark")
+                if (token.isNullOrBlank()) {
+                    JSONObject().put("cancelled", true)
+                } else {
+                    api.createReaderReply(kind, targetId, content, replyTo, token)
+                }
+            }
+
             "get_subject_extras" -> {
                 val sid = optNullableInt(args, 0) ?: throw BangumiApiException("缺少条目 ID", 400)
                 val now = System.currentTimeMillis()

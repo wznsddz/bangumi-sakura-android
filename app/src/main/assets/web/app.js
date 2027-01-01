@@ -78,6 +78,9 @@ const state = {
     mode: "all",
     cat: "",
     items: [],
+    rakuenItems: [],
+    rakuenOffset: 0,
+    rakuenTotal: 0,
     repliesById: {},
     expandedReplies: {},
     replyDrafts: {},
@@ -87,6 +90,7 @@ const state = {
     lastId: null,
     hasMore: false,
     loading: false,
+    seq: 0,
   },
   search: { keyword: "", subjectType: "", offset: 0, total: 0, items: [], loading: false, seq: 0 },
   detail: {
@@ -99,11 +103,28 @@ const state = {
     tagsExpanded: false,
     infoboxExpanded: false,
     ratingExpanded: false,
+    epTapMode: "watch",
     history: [],
     communityTab: "comments",
     communityData: null,
     form: { type: 3, rate: 0, comment: "", tags: "", private: false },
   },
+  reader: {
+    open: false,
+    kind: "",
+    id: 0,
+    title: "",
+    webUrl: "",
+    data: null,
+    loading: false,
+    sortMode: "all",
+    replyTo: null,
+    sending: false,
+    seq: 0,
+  },
+  sayOpen: false,
+  saySubmitting: false,
+  lightboxOpen: false,
   userSheet: {
     open: false,
     paused: false,
@@ -154,6 +175,78 @@ function safeImg(url) {
   if (!s) return "";
   if (s.startsWith("//")) return "https:" + s;
   return s.replace(/^http:\/\//i, "https://");
+}
+
+function openLightbox(url) {
+  const clean = safeImg(url);
+  if (!clean) return;
+  const lb = document.getElementById("img-lightbox");
+  const img = document.getElementById("img-lightbox-img");
+  if (!lb || !img) return;
+  img.src = clean;
+  lb.hidden = false;
+  state.lightboxOpen = true;
+}
+
+function closeLightbox() {
+  const lb = document.getElementById("img-lightbox");
+  if (lb) lb.hidden = true;
+  state.lightboxOpen = false;
+}
+
+function renderBbcode(raw) {
+  if (!raw) return "";
+  const dom = state.settings.domain || "bgm.tv";
+  let s = esc(String(raw).replace(/\r\n/g, "\n"));
+
+  // Quotes (up to 2 nested passes)
+  for (let i = 0; i < 2; i++) {
+    s = s.replace(/\[quote\]([\s\S]*?)\[\/quote\]/gi, '<div class="bb-quote">$1</div>');
+  }
+  // Spoilers (tap to reveal!)
+  s = s.replace(
+    /\[mask\]([\s\S]*?)\[\/mask\]/gi,
+    '<span class="bb-mask" title="点击显示剧透" onclick="event.stopPropagation(); this.classList.toggle(\'revealed\')">$1</span>'
+  );
+  // Formatting
+  s = s.replace(/\[b\]([\s\S]*?)\[\/b\]/gi, "<strong>$1</strong>");
+  s = s.replace(/\[i\]([\s\S]*?)\[\/i\]/gi, "<em>$1</em>");
+  s = s.replace(/\[u\]([\s\S]*?)\[\/u\]/gi, "<u>$1</u>");
+  s = s.replace(/\[s\]([\s\S]*?)\[\/s\]/gi, "<del>$1</del>");
+  s = s.replace(/\[code\]([\s\S]*?)\[\/code\]/gi, "<code>$1</code>");
+  s = s.replace(/\[size=[^\]]+\]([\s\S]*?)\[\/size\]/gi, "$1");
+  s = s.replace(/\[color=([#a-zA-Z0-9]+)\]([\s\S]*?)\[\/color\]/gi, '<span style="color:$1">$2</span>');
+
+  // Images -> inline responsive img with lightbox
+  s = s.replace(/\[img\](https?:\/\/[^\s\[]+?)\[\/img\]/gi, (_, url) => {
+    const clean = safeImg(url.replace(/&amp;/g, "&"));
+    return `<img class="bb-img" src="${esc(clean)}" referrerpolicy="no-referrer" loading="lazy" alt="" onclick="event.stopPropagation(); openLightbox('${escJs(clean)}')" />`;
+  });
+
+  // Links
+  s = s.replace(/\[url=(https?:\/\/[^\s\]]+)\]([\s\S]*?)\[\/url\]/gi, (_, url, label) => {
+    const clean = url.replace(/&amp;/g, "&");
+    return `<a class="bb-link" href="javascript:void(0)" onclick="event.stopPropagation(); openWeb('${escJs(clean)}', '链接')">${label}</a>`;
+  });
+  s = s.replace(/\[url\](https?:\/\/[^\s\[]+?)\[\/url\]/gi, (_, url) => {
+    const clean = url.replace(/&amp;/g, "&");
+    return `<a class="bb-link" href="javascript:void(0)" onclick="event.stopPropagation(); openWeb('${escJs(clean)}', '链接')">${url}</a>`;
+  });
+
+  // Bangumi classic/TV smileys (bgm24 ~ bgm125)
+  s = s.replace(/\(bgm(\d{1,3})\)/gi, (m, numStr) => {
+    const n = Number(numStr);
+    if (n >= 24 && n <= 125) {
+      const tvIdx = String(n - 23).padStart(2, "0");
+      return `<img class="bb-smiley" src="https://${dom}/img/smiles/tv/${tvIdx}.gif" alt="${m}" />`;
+    }
+    if (n >= 1 && n <= 23) {
+      return `<img class="bb-smiley" src="https://${dom}/img/smiles/bgm/${String(n).padStart(2, "0")}.png" alt="${m}" />`;
+    }
+    return m;
+  });
+
+  return s;
 }
 
 function cacheSave(key, value) {
@@ -435,10 +528,13 @@ function switchTab(tab) {
 }
 
 window.handleAndroidBack = function () {
+  if (state.lightboxOpen) { closeLightbox(); return true; }
   if (state.quickEdit.open) { closeQuickEditSheet(); return true; }
   if (state.epSheetOpen) { closeEpSheet(); return true; }
+  if (state.sayOpen) { closeSaySheet(); return true; }
   if (state.composeOpen) { closeComposeSheet(); return true; }
   if (state.userSheet.open) { closeUserSheet(); return true; }
+  if (state.reader.open) { closeReaderSheet(); return true; }
   if (state.detail.open) { closeDetailSheet(); return true; }
   return false;
 };
@@ -981,7 +1077,7 @@ function openEpSheet(sid, epId) {
       <button class="btn-outline" onclick="setBoardEp(${sid}, ${ep.id}, 1)">想看</button>
       <button class="btn-outline" onclick="setBoardEp(${sid}, ${ep.id}, 3)">抛弃</button>
       <button class="btn-outline" onclick="setBoardEp(${sid}, ${ep.id}, 0)">撤销</button>
-      <button class="btn-soft" onclick="closeEpSheet(); openWeb('/ep/${ep.id}', '单集吐槽 ep.${escJs(ep.sort)}')">💬 讨论</button>
+      <button class="btn-soft" onclick="closeEpSheet(); openReaderSheet('episode', ${ep.id}, '单集吐槽 ep.${escJs(ep.sort)}')">💬 讨论</button>
     </div>
   `;
   state.epSheetOpen = true;
@@ -1162,16 +1258,51 @@ async function moveCalStatus(sid, newType, label) {
   toast(`已移出「在看」→「${label}」`, "success");
 }
 
-/* ---- Timeline Tab ---- */
+/* ---- Timeline Tab (All / Friends / Me / Rakuen) ---- */
 async function loadTimeline(reset = true) {
   const container = document.getElementById("timeline-container");
   const moreWrap = document.getElementById("timeline-more-wrap");
+  const catRow = document.getElementById("timeline-cat-row");
+  const isRakuen = state.timeline.mode === "rakuen";
+  if (catRow) catRow.hidden = isRakuen;
+
+  if (isRakuen) {
+    if (!reset && state.timeline.loading) return;
+    const mySeq = ++state.timeline.seq;
+    state.timeline.loading = true;
+    if (reset) {
+      state.timeline.rakuenItems = [];
+      state.timeline.rakuenOffset = 0;
+      state.timeline.rakuenTotal = 0;
+      moreWrap.hidden = true;
+      container.innerHTML = `<div class="empty-box">正在加载超展开小组话题...</div>`;
+    }
+    try {
+      const res = await nativeCall("get_group_topics", 20, state.timeline.rakuenOffset);
+      if (state.timeline.seq !== mySeq) return;
+      if (!res.ok) {
+        toast(res.error || "加载超展开失败", "error");
+        if (reset) container.innerHTML = `<div class="empty-box">${esc(res.error)}</div>`;
+        return;
+      }
+      const rows = (res.data && res.data.data) || [];
+      state.timeline.rakuenTotal = (res.data && res.data.total) || rows.length;
+      state.timeline.rakuenItems = reset ? rows : state.timeline.rakuenItems.concat(rows);
+      state.timeline.rakuenOffset = state.timeline.rakuenItems.length;
+      renderTimeline();
+    } finally {
+      if (state.timeline.seq === mySeq) state.timeline.loading = false;
+    }
+    return;
+  }
+
   if ((state.timeline.mode === "friends" || state.timeline.mode === "me") && !state.settings.has_token) {
     moreWrap.hidden = true;
     container.innerHTML = `<div class="empty-box"><p>查看好友或我的动态需先配置 Access Token。</p><button class="btn-primary" onclick="switchTab('settings')">去配置</button></div>`;
     return;
   }
-  if (state.timeline.loading) return;
+  if (!reset && state.timeline.loading) return;
+  const mySeq = ++state.timeline.seq;
   state.timeline.loading = true;
   if (reset) {
     state.timeline.items = [];
@@ -1181,6 +1312,7 @@ async function loadTimeline(reset = true) {
   try {
     const catVal = state.timeline.cat ? Number(state.timeline.cat) : null;
     const res = await nativeCall("get_timeline", state.timeline.mode, state.timeline.lastId, 20, catVal);
+    if (state.timeline.seq !== mySeq) return;
     if (!res.ok) {
       toast(res.error || "加载动态失败", "error");
       if (reset) container.innerHTML = `<div class="empty-box">${esc(res.error)}</div>`;
@@ -1192,7 +1324,7 @@ async function loadTimeline(reset = true) {
     state.timeline.hasMore = rows.length >= 10;
     renderTimeline();
   } finally {
-    state.timeline.loading = false;
+    if (state.timeline.seq === mySeq) state.timeline.loading = false;
   }
 }
 
@@ -1234,6 +1366,7 @@ function togglePicker(key) {
   state.timeline.openPickerKey = state.timeline.openPickerKey === key ? null : key;
   if (state.activeTab === "timeline") renderTimeline();
   if (state.detail.open) renderDetailCommunity();
+  if (state.reader.open) renderReaderSheet();
 }
 
 function optimisticReactions(list, value) {
@@ -1269,6 +1402,15 @@ async function doReaction(kind, id, val, fallbackUrl) {
     const target = (state.detail.communityData.data || []).find((x) => x.id === id);
     if (target) target.reactions = optimisticReactions(target.reactions, val);
     renderDetailCommunity();
+  } else if (kind === "ep_comment" && state.reader.open && state.reader.data) {
+    const list = state.reader.data.comments || [];
+    for (const c of list) {
+      if (c.id === id) c.reactions = optimisticReactions(c.reactions, val);
+      for (const sub of c.replies || []) {
+        if (sub.id === id) sub.reactions = optimisticReactions(sub.reactions, val);
+      }
+    }
+    renderReaderSheet();
   }
   toast(val === null ? "已取消表情" : "贴表情成功 🌸", "success");
 }
@@ -1351,6 +1493,40 @@ async function submitInlineReply(tid) {
 function renderTimeline() {
   const container = document.getElementById("timeline-container");
   const moreWrap = document.getElementById("timeline-more-wrap");
+  if (state.timeline.mode === "rakuen") {
+    const rows = state.timeline.rakuenItems || [];
+    if (!rows.length) {
+      container.innerHTML = `<div class="empty-box">暂无超展开小组话题</div>`;
+      moreWrap.hidden = true;
+      return;
+    }
+    container.innerHTML = rows
+      .map((t) => {
+        const g = t.group || {};
+        const u = t.creator || {};
+        const uname = String(u.username || u.id || "").trim();
+        const nick = u.nickname || u.username || "用户";
+        const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
+        const gicon = safeImg((g.icon && (g.icon.small || g.icon.medium)) || "");
+        const uTap = uname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(uname)}', '${escJs(nick)}', '${escJs(av)}')"` : "";
+        return `
+          <article class="rakuen-card" onclick="openReaderSheet('group_topic', ${t.id}, '${escJs(t.title || "小组话题")}')">
+            <div class="rakuen-title">${esc(t.title || "无标题话题")}</div>
+            <div class="rakuen-meta">
+              ${gicon ? `<img class="rakuen-group-icon" src="${esc(gicon)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : ""}
+              <span class="badge-pill soft">${esc(g.title || g.name || "小组")}</span>
+              <span class="tl-user-link ${uname ? "user-tap" : ""}" ${uTap}>${esc(nick)}</span>
+              <span>· ${formatTime(t.updatedAt || t.createdAt)}</span>
+              <span class="badge-pill" style="margin-left:auto;">💬 ${t.replyCount || 0}</span>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+    moreWrap.hidden = rows.length >= state.timeline.rakuenTotal;
+    return;
+  }
+
   if (!state.timeline.items.length) {
     container.innerHTML = `<div class="empty-box">暂无动态</div>`;
     moreWrap.hidden = true;
@@ -1389,7 +1565,7 @@ function renderTimeline() {
         .join("");
 
       const blog = it.blog
-        ? `<div class="tl-subject-card" onclick="openWeb('${escJs(it.web_url)}', '日志')"><div class="tl-subject-meta"><strong>📝 ${esc(it.blog.title)}</strong><div class="tl-subject-info">${esc((it.blog.summary || "").slice(0, 110))}</div></div></div>`
+        ? `<div class="tl-subject-card" onclick="openReaderSheet('blog', ${it.blog.id}, '${escJs(it.blog.title || "日志")}')"><div class="tl-subject-meta"><strong>📝 ${esc(it.blog.title)}</strong><div class="tl-subject-info">${esc((it.blog.summary || "").slice(0, 110))}</div></div></div>`
         : "";
 
       const rt = it.reaction_target;
@@ -1934,12 +2110,16 @@ function renderDetailSheet() {
     `
     : "";
 
+  const isDiscussMode = state.detail.epTapMode === "discuss";
   const epsHtml = mainEps
     .map((entry) => {
       const ep = entry.episode || {};
       const st = entry.type || 0;
       const cls = st === 0 && epAiringState(ep) === "aired" ? "aired-unwatched" : "";
-      return `<button class="ep-cell status-${st} ${cls}" onclick="detailToggleEp(${ep.id}, ${st === 2 ? 0 : 2})">${esc(padSort(ep.sort))}</button>`;
+      const clickJs = isDiscussMode
+        ? `openReaderSheet('episode', ${ep.id}, '单集吐槽 ep.${escJs(ep.sort)}')`
+        : `detailToggleEp(${ep.id}, ${st === 2 ? 0 : 2})`;
+      return `<button class="ep-cell status-${st} ${cls}" onclick="${clickJs}">${esc(padSort(ep.sort))}</button>`;
     })
     .join("");
 
@@ -1990,7 +2170,10 @@ function renderDetailSheet() {
         ${
           b._error || b.episodes_error
             ? `<button class="tl-meta-action" style="font-size:12px;" onclick="openDetailSheet(${sid}, false)">重试加载 ↻</button>`
-            : `<span class="muted">轻触切换看过</span>`
+            : `<div class="seg-control">
+                <button class="seg-btn ${!isDiscussMode ? "active" : ""}" style="padding:3px 8px;font-size:11.5px;" onclick="state.detail.epTapMode='watch'; renderDetailSheet();">点格子</button>
+                <button class="seg-btn ${isDiscussMode ? "active" : ""}" style="padding:3px 8px;font-size:11.5px;" onclick="state.detail.epTapMode='discuss'; renderDetailSheet();">💬 吐槽</button>
+              </div>`
         }
       </div>
       ${
@@ -2166,7 +2349,7 @@ function renderDetailCommunity() {
               <span class="tl-user-link ${uname ? "user-tap" : ""}" style="font-size:12px;" ${uTap}>${esc(nick)}</span>
             </div>
             <div class="muted" style="margin:3px 0 6px;">${esc((e.summary || "").slice(0, 120))}</div>
-            <button class="btn-soft btn-xs" onclick="openWeb('/blog/${e.id}', '长评')">💬 阅读全文并评论 (${e.replies || 0})</button>
+            <button class="btn-soft btn-xs" onclick="openReaderSheet('blog', ${e.id}, '${escJs(e.title || "长评")}')">💬 阅读全文并评论 (${e.replies || 0})</button>
           </div>
         `;
       })
@@ -2187,7 +2370,7 @@ function renderDetailCommunity() {
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
               <span class="muted"><span class="tl-user-link ${uname ? "user-tap" : ""}" ${uTap}>${esc(nick)}</span> · ${formatTime(t.updatedAt || t.createdAt)}</span>
-              <button class="btn-soft btn-xs" onclick="openWeb('/subject/topic/${t.id}', '讨论')">💬 进入回复 (${t.replyCount || 0})</button>
+              <button class="btn-soft btn-xs" onclick="openReaderSheet('subject_topic', ${t.id}, '${escJs(t.title || "讨论")}')">💬 进入回复 (${t.replyCount || 0})</button>
             </div>
           </div>
         `;
@@ -2364,7 +2547,7 @@ function renderUserSheet() {
                 )
                 .join("");
               const blog = it.blog
-                ? `<div class="tl-subject-card" onclick="openWeb('${escJs(it.web_url)}', '日志')"><div class="tl-subject-meta"><strong>📝 ${esc(it.blog.title)}</strong><div class="tl-subject-info">${esc((it.blog.summary || "").slice(0, 100))}</div></div></div>`
+                ? `<div class="tl-subject-card" onclick="openReaderSheet('blog', ${it.blog.id}, '${escJs(it.blog.title || "日志")}')"><div class="tl-subject-meta"><strong>📝 ${esc(it.blog.title)}</strong><div class="tl-subject-info">${esc((it.blog.summary || "").slice(0, 100))}</div></div></div>`
                 : "";
               return `
                 <article class="tl-card">
@@ -2532,9 +2715,360 @@ function closeComposeSheet() {
   hideAnimatedOverlay("compose-backdrop", "compose-sheet");
 }
 
+/* ---- Native Timeline Say Composer ---- */
+function openSaySheet() {
+  state.sayOpen = true;
+  haptic("tap");
+  const ta = document.getElementById("say-textarea");
+  const cnt = document.getElementById("say-counter");
+  if (ta) {
+    ta.value = "";
+    if (cnt) cnt.textContent = "0 / 380";
+  }
+  showAnimatedOverlay("say-backdrop", "say-sheet");
+  setTimeout(() => { if (ta) ta.focus(); }, 180);
+}
+
+function closeSaySheet() {
+  state.sayOpen = false;
+  hideAnimatedOverlay("say-backdrop", "say-sheet");
+}
+
+async function submitTimelineSay() {
+  if (state.saySubmitting) return;
+  const ta = document.getElementById("say-textarea");
+  const btn = document.getElementById("btn-say-submit");
+  const content = ((ta && ta.value) || "").trim();
+  if (!content) { toast("请先输入吐槽内容", "info"); return; }
+
+  state.saySubmitting = true;
+  if (btn) { btn.disabled = true; btn.textContent = "验证发布中..."; }
+  try {
+    const res = await nativeCall("create_timeline_say", content);
+    if (!res.ok) {
+      toast(res.error || "发布失败", "error");
+      return;
+    }
+    if (res.data && res.data.cancelled) {
+      toast("已取消发布", "info");
+      return;
+    }
+    closeSaySheet();
+    haptic("confirm");
+    toast("吐槽已发布到时间线 🌸", "success");
+    if (state.activeTab === "timeline" && state.timeline.mode !== "rakuen") {
+      loadTimeline(true);
+    }
+  } finally {
+    state.saySubmitting = false;
+    if (btn) { btn.disabled = false; btn.textContent = "发布吐槽"; }
+  }
+}
+
+/* ---- Native Community Reader Full Sheet (Episode / Blog / Subject Topic / Group Topic) ---- */
+function readerWebPath(kind, id) {
+  if (kind === "episode") return `/ep/${id}`;
+  if (kind === "blog") return `/blog/${id}`;
+  if (kind === "subject_topic") return `/subject/topic/${id}`;
+  if (kind === "group_topic") return `/group/topic/${id}`;
+  return "/";
+}
+
+async function openReaderSheet(kind, id, title = "") {
+  const numId = Number(id);
+  if (!numId) return;
+  const seq = ++state.reader.seq;
+  state.reader.open = true;
+  state.reader.kind = kind;
+  state.reader.id = numId;
+  state.reader.title = title || "讨论详情";
+  state.reader.webUrl = readerWebPath(kind, numId);
+  state.reader.data = null;
+  state.reader.loading = true;
+  state.reader.sortMode = "all";
+  state.reader.replyTo = null;
+  state.reader.sending = false;
+
+  haptic("tap");
+  document.getElementById("reader-title").textContent = state.reader.title;
+  document.getElementById("reader-body").innerHTML = `<div class="empty-box">正在加载内容...</div>`;
+  const composer = document.getElementById("reader-composer");
+  if (composer) composer.hidden = false;
+  const inp = document.getElementById("reader-reply-input");
+  if (inp) inp.value = "";
+  updateReaderReplyHint();
+
+  showAnimatedOverlay("reader-backdrop", "reader-sheet");
+  const scrollEl = document.getElementById("reader-body");
+  if (scrollEl) scrollEl.scrollTop = 0;
+
+  await fetchReaderData(seq);
+}
+
+async function fetchReaderData(seq) {
+  const { kind, id } = state.reader;
+  let res;
+  if (kind === "episode") res = await nativeCall("get_episode_bundle", id);
+  else if (kind === "blog") res = await nativeCall("get_blog_bundle", id);
+  else if (kind === "subject_topic") res = await nativeCall("get_subject_topic", id);
+  else if (kind === "group_topic") res = await nativeCall("get_group_topic", id);
+  else return;
+
+  if (!state.reader.open || state.reader.seq !== seq) return;
+  state.reader.loading = false;
+  if (!res.ok) {
+    document.getElementById("reader-body").innerHTML = `
+      <div class="empty-box">
+        <div style="margin-bottom:10px;">加载失败：${esc(res.error || "网络超时")}</div>
+        <button class="btn-primary btn-sm" onclick="openReaderSheet('${escJs(kind)}', ${id}, '${escJs(state.reader.title)}')">重试加载 ↻</button>
+      </div>
+    `;
+    return;
+  }
+  state.reader.data = res.data;
+  renderReaderSheet();
+}
+
+function closeReaderSheet() {
+  state.reader.open = false;
+  state.reader.replyTo = null;
+  hideAnimatedOverlay("reader-backdrop", "reader-sheet");
+}
+
+function setReaderReplyTo(commentId, nickname) {
+  state.reader.replyTo = { id: Number(commentId), nickname };
+  updateReaderReplyHint();
+  const inp = document.getElementById("reader-reply-input");
+  if (inp) inp.focus();
+}
+
+function clearReaderReplyTo() {
+  state.reader.replyTo = null;
+  updateReaderReplyHint();
+}
+
+function updateReaderReplyHint() {
+  const hint = document.getElementById("reader-reply-hint");
+  if (!hint) return;
+  if (state.reader.replyTo) {
+    hint.hidden = false;
+    hint.innerHTML = `<span>正在回复 @${esc(state.reader.replyTo.nickname)}</span><button class="muted" onclick="clearReaderReplyTo()">取消 @</button>`;
+  } else {
+    hint.hidden = true;
+    hint.innerHTML = "";
+  }
+}
+
+async function sendReaderReply() {
+  if (state.reader.sending) return;
+  const inp = document.getElementById("reader-reply-input");
+  const btn = document.getElementById("btn-reader-send");
+  const content = ((inp && inp.value) || "").trim();
+  if (!content) { toast("请先输入回复内容", "info"); return; }
+
+  const replyToId = state.reader.replyTo ? state.reader.replyTo.id : 0;
+  state.reader.sending = true;
+  if (btn) { btn.disabled = true; btn.textContent = "发送中..."; }
+  try {
+    const res = await nativeCall("create_reader_reply", state.reader.kind, state.reader.id, content, replyToId);
+    if (!res.ok) {
+      toast(res.error || "发送失败", "error");
+      return;
+    }
+    if (res.data && res.data.cancelled) {
+      toast("已取消发送", "info");
+      return;
+    }
+    if (inp) inp.value = "";
+    state.reader.replyTo = null;
+    updateReaderReplyHint();
+    haptic("confirm");
+    toast("回复已发送 🌸", "success");
+    await fetchReaderData(state.reader.seq);
+  } finally {
+    state.reader.sending = false;
+    if (btn) { btn.disabled = false; btn.textContent = "发送"; }
+  }
+}
+
+function buildFloorHtml(item, idx, allowReactionKind = null, webFallback = "") {
+  const u = item.user || item.creator || {};
+  const uname = String(u.username || u.id || "").trim();
+  const nick = u.nickname || u.username || "用户";
+  const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
+  const uTap = uname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(uname)}', '${escJs(nick)}', '${escJs(av)}')"` : "";
+  const isDeleted = item.state && Number(item.state) !== 0 && !item.content;
+  const bodyHtml = isDeleted
+    ? `<div class="muted">（该楼层已被删除或折叠）</div>`
+    : `<div class="bb-content">${renderBbcode(item.content || "")}</div>`;
+
+  const reactHtml = allowReactionKind && item.id
+    ? buildReactionsHtml(item.reactions || [], allowReactionKind, item.id, webFallback)
+    : "";
+
+  const subs = Array.isArray(item.replies) && item.replies.length
+    ? `
+      <div class="reader-subreplies">
+        ${item.replies
+          .map((sub, sIdx) => {
+            const su = sub.user || sub.creator || {};
+            const suname = String(su.username || su.id || "").trim();
+            const snick = su.nickname || su.username || "用户";
+            const sav = safeImg((su.avatar && (su.avatar.small || su.avatar.medium)) || "");
+            const suTap = suname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(suname)}', '${escJs(snick)}', '${escJs(sav)}')"` : "";
+            return `
+              <div class="reader-subreply">
+                <div class="comm-head">
+                  ${sav ? `<img class="comm-avatar ${suname ? "user-tap" : ""}" src="${esc(sav)}" referrerpolicy="no-referrer" alt="" loading="lazy" ${suTap} />` : `<div class="comm-avatar ${suname ? "user-tap" : ""}" ${suTap}></div>`}
+                  <strong class="tl-user-link ${suname ? "user-tap" : ""}" ${suTap}>${esc(snick)}</strong>
+                  <span class="muted">#${idx + 1}-${sIdx + 1} · ${formatTime(sub.createdAt)}</span>
+                  <button class="tl-meta-action" style="margin-left:auto;font-size:11.5px;" onclick="setReaderReplyTo(${item.id}, '${escJs(snick)}')">回复</button>
+                </div>
+                <div class="bb-content" style="font-size:12.5px;">${renderBbcode(sub.content || "")}</div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `
+    : "";
+
+  return `
+    <div class="reader-floor">
+      <div class="comm-head">
+        ${av ? `<img class="comm-avatar ${uname ? "user-tap" : ""}" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" ${uTap} />` : `<div class="comm-avatar ${uname ? "user-tap" : ""}" ${uTap}></div>`}
+        <strong class="tl-user-link ${uname ? "user-tap" : ""}" ${uTap}>${esc(nick)}</strong>
+        <span class="muted">#${idx + 1} · ${formatTime(item.createdAt)}</span>
+        <button class="tl-meta-action" style="margin-left:auto;font-size:11.5px;" onclick="setReaderReplyTo(${item.id}, '${escJs(nick)}')">回复</button>
+      </div>
+      ${bodyHtml}
+      ${reactHtml}
+      ${subs}
+    </div>
+  `;
+}
+
+function renderReaderSheet() {
+  const r = state.reader;
+  const body = document.getElementById("reader-body");
+  if (!body || !r.data) return;
+
+  if (r.kind === "episode") {
+    const ep = r.data.episode || {};
+    const allComms = Array.isArray(r.data.comments) ? r.data.comments : [];
+    const epTitle = `ep.${ep.sort ?? ""} ${ep.nameCN || ep.name || ""}`.trim() || r.title;
+    document.getElementById("reader-title").textContent = epTitle;
+
+    let displayComms = allComms.slice();
+    if (r.sortMode === "hot") {
+      displayComms.sort((a, b) => {
+        const score = (x) => ((x.reactions || []).reduce((acc, g) => acc + ((g.users && g.users.length) || 0), 0) * 3) + ((x.replies && x.replies.length) || 0);
+        return score(b) - score(a);
+      });
+    } else if (r.sortMode === "latest") {
+      displayComms.reverse();
+    }
+
+    const headHtml = `
+      <div class="reader-article">
+        <div class="reader-article-title">${esc(epTitle)}</div>
+        <div class="btn-row" style="margin-bottom:6px;">
+          ${ep.airdate ? `<span class="badge-pill soft">放送 ${esc(ep.airdate)}</span>` : ""}
+          ${ep.duration ? `<span class="badge-pill">时长 ${esc(ep.duration)}</span>` : ""}
+          <span class="badge-pill">💬 ${allComms.length} 条讨论</span>
+        </div>
+        ${ep.name && ep.nameCN && ep.name !== ep.nameCN ? `<div class="muted" style="margin-bottom:6px;">${esc(ep.name)}</div>` : ""}
+        ${ep.desc ? `<div class="summary-text" style="margin-top:4px;">${esc(ep.desc)}</div>` : ""}
+      </div>
+      <div class="subbar-row" style="margin-bottom:0;">
+        <span class="muted">单集吐槽楼（点击黑幕可刮开剧透）</span>
+        <div class="seg-control">
+          <button class="seg-btn ${r.sortMode === "all" ? "active" : ""}" style="padding:3px 9px;font-size:11.5px;" onclick="state.reader.sortMode='all'; renderReaderSheet();">正序</button>
+          <button class="seg-btn ${r.sortMode === "hot" ? "active" : ""}" style="padding:3px 9px;font-size:11.5px;" onclick="state.reader.sortMode='hot'; renderReaderSheet();">高赞</button>
+          <button class="seg-btn ${r.sortMode === "latest" ? "active" : ""}" style="padding:3px 9px;font-size:11.5px;" onclick="state.reader.sortMode='latest'; renderReaderSheet();">最新</button>
+        </div>
+      </div>
+    `;
+    const listHtml = displayComms.length
+      ? displayComms.slice(0, 80).map((c, idx) => buildFloorHtml(c, idx, "ep_comment", r.webUrl)).join("")
+      : `<div class="empty-box">本话还没有吐槽，来抢沙发吧！</div>`;
+    body.innerHTML = headHtml + listHtml;
+    return;
+  }
+
+  if (r.kind === "blog") {
+    const b = r.data.blog || {};
+    const comms = Array.isArray(r.data.comments) ? r.data.comments : [];
+    const u = b.user || {};
+    const uname = String(u.username || u.id || "").trim();
+    const nick = u.nickname || u.username || "作者";
+    const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
+    const uTap = uname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(uname)}', '${escJs(nick)}', '${escJs(av)}')"` : "";
+    document.getElementById("reader-title").textContent = b.title || "日志";
+
+    const tags = Array.isArray(b.tags) ? b.tags.filter(Boolean) : [];
+    const articleHtml = `
+      <article class="reader-article">
+        <h3 class="reader-article-title">${esc(b.title || "无标题日志")}</h3>
+        <div class="comm-head" style="margin-bottom:10px;">
+          ${av ? `<img class="comm-avatar ${uname ? "user-tap" : ""}" src="${esc(av)}" referrerpolicy="no-referrer" alt="" ${uTap} />` : `<div class="comm-avatar ${uname ? "user-tap" : ""}" ${uTap}></div>`}
+          <strong class="tl-user-link ${uname ? "user-tap" : ""}" ${uTap}>${esc(nick)}</strong>
+          <span class="muted">${formatTime(b.createdAt)} · ${b.views || 0} 阅读</span>
+        </div>
+        ${tags.length ? `<div class="btn-row" style="margin-bottom:10px;">${tags.map((t) => `<span class="badge-pill soft">#${esc(t)}</span>`).join("")}</div>` : ""}
+        <div class="bb-content">${renderBbcode(b.content || "")}</div>
+      </article>
+      <div class="muted" style="padding:2px 4px;">全部评论 (${comms.length})</div>
+    `;
+    const listHtml = comms.length
+      ? comms.map((c, idx) => buildFloorHtml(c, idx, null, r.webUrl)).join("")
+      : `<div class="empty-box">暂无评论，来写下第一条回复吧</div>`;
+    body.innerHTML = articleHtml + listHtml;
+    return;
+  }
+
+  // subject_topic or group_topic
+  const t = r.data || {};
+  const allReplies = Array.isArray(t.replies) ? t.replies : [];
+  const op = allReplies[0] || null;
+  const rest = allReplies.slice(1);
+  const cu = (op && (op.creator || op.user)) || t.creator || {};
+  const cuname = String(cu.username || cu.id || "").trim();
+  const cnick = cu.nickname || cu.username || "楼主";
+  const cav = safeImg((cu.avatar && (cu.avatar.small || cu.avatar.medium)) || "");
+  const cuTap = cuname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(cuname)}', '${escJs(cnick)}', '${escJs(cav)}')"` : "";
+  document.getElementById("reader-title").textContent = t.title || "讨论帖";
+
+  const contextBadge = t.group
+    ? `<span class="badge-pill soft">小组 · ${esc(t.group.title || t.group.name || "")}</span>`
+    : t.subject
+    ? `<button class="badge-pill soft" onclick="closeReaderSheet(); openDetailSheet(${t.subject.id})">条目 · ${esc(t.subject.nameCN || t.subject.name || "")} ↗</button>`
+    : "";
+
+  const opHtml = `
+    <article class="reader-article">
+      <div style="margin-bottom:6px;">${contextBadge}</div>
+      <h3 class="reader-article-title">${esc(t.title || "无标题讨论")}</h3>
+      <div class="comm-head" style="margin-bottom:10px;">
+        ${cav ? `<img class="comm-avatar ${cuname ? "user-tap" : ""}" src="${esc(cav)}" referrerpolicy="no-referrer" alt="" ${cuTap} />` : `<div class="comm-avatar ${cuname ? "user-tap" : ""}" ${cuTap}></div>`}
+        <strong class="tl-user-link ${cuname ? "user-tap" : ""}" ${cuTap}>${esc(cnick)}</strong>
+        <span class="badge-pill">楼主</span>
+        <span class="muted" style="margin-left:auto;">${formatTime(t.createdAt)}</span>
+      </div>
+      <div class="bb-content">${renderBbcode((op && op.content) || "")}</div>
+    </article>
+    <div class="muted" style="padding:2px 4px;">全部回复 (${rest.length})</div>
+  `;
+  const listHtml = rest.length
+    ? rest.map((c, idx) => buildFloorHtml(c, idx, null, r.webUrl)).join("")
+    : `<div class="empty-box">暂无回复</div>`;
+  body.innerHTML = opHtml + listHtml;
+}
+
 /* ---- Event Bindings & Boot ---- */
 function bindEvents() {
   bindSheetSwipeToClose("compose-sheet", closeComposeSheet);
+  bindSheetSwipeToClose("say-sheet", closeSaySheet);
   bindSheetSwipeToClose("ep-sheet", closeEpSheet);
   bindSheetSwipeToClose("edit-sheet", closeQuickEditSheet);
 
@@ -2573,9 +3107,29 @@ function bindEvents() {
     showAnimatedOverlay("compose-backdrop", "compose-sheet");
   });
   document.getElementById("compose-backdrop").addEventListener("click", closeComposeSheet);
-  document.getElementById("btn-sheet-say").addEventListener("click", () => { closeComposeSheet(); openWeb("/timeline", "发时间线吐槽"); });
+  document.getElementById("btn-sheet-say").addEventListener("click", () => { closeComposeSheet(); openSaySheet(); });
   document.getElementById("btn-sheet-blog").addEventListener("click", () => { closeComposeSheet(); openWeb("/blog/create", "写新日志"); });
   document.getElementById("btn-sheet-home").addEventListener("click", () => { closeComposeSheet(); openWeb("/", "Bangumi 首页"); });
+
+  document.getElementById("say-backdrop").addEventListener("click", closeSaySheet);
+  document.getElementById("btn-say-close").addEventListener("click", closeSaySheet);
+  document.getElementById("btn-say-web").addEventListener("click", () => { closeSaySheet(); openWeb("/timeline", "发时间线吐槽"); });
+  document.getElementById("btn-say-submit").addEventListener("click", submitTimelineSay);
+  document.getElementById("say-textarea").addEventListener("input", (e) => {
+    const cnt = document.getElementById("say-counter");
+    if (cnt) cnt.textContent = `${e.target.value.length} / 380`;
+  });
+
+  document.getElementById("btn-reader-close").addEventListener("click", closeReaderSheet);
+  document.getElementById("reader-backdrop").addEventListener("click", closeReaderSheet);
+  document.getElementById("btn-reader-refresh").addEventListener("click", () => {
+    if (state.reader.open) fetchReaderData(state.reader.seq);
+  });
+  document.getElementById("btn-reader-web").addEventListener("click", () => {
+    if (state.reader.webUrl) openWeb(state.reader.webUrl, state.reader.title || "讨论详情");
+  });
+  document.getElementById("btn-reader-send").addEventListener("click", sendReaderReply);
+  document.getElementById("img-lightbox").addEventListener("click", closeLightbox);
 
   document.getElementById("ep-backdrop").addEventListener("click", closeEpSheet);
   document.getElementById("edit-backdrop").addEventListener("click", closeQuickEditSheet);
@@ -2665,7 +3219,7 @@ function bindEvents() {
   document.getElementById("btn-get-token").addEventListener("click", () => openWeb("https://next.bgm.tv/demo/access-token", "申请 Access Token"));
   document.getElementById("btn-open-login").addEventListener("click", () => openWeb("https://next.bgm.tv/login", "登录 Bangumi"));
   document.getElementById("btn-open-blog").addEventListener("click", () => openWeb("/blog/create", "发表日志"));
-  document.getElementById("btn-open-say").addEventListener("click", () => openWeb("/timeline", "发时间线吐槽"));
+  document.getElementById("btn-open-say").addEventListener("click", openSaySheet);
   document.getElementById("btn-open-space").addEventListener("click", () => {
     const u = state.settings.cached_user && state.settings.cached_user.username;
     openWeb(u ? `/user/${u}` : "/", "我的主页");
