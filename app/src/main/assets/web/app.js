@@ -952,20 +952,74 @@ function renderCalendar() {
               ${isWatch ? `<span class="badge-pill ok">在看</span>` : ""}
             </div>
           </div>
-          <button class="cal-star ${isWatch ? "starred" : ""}" onclick="event.stopPropagation(); quickCollectFromCal(${s.id})">${isWatch ? "★" : "☆"}</button>
+          <button class="cal-star ${isWatch ? "starred" : ""}" onclick="event.stopPropagation(); onCalStarClick(${s.id}, ${isWatch}, '${escJs(name)}')">${isWatch ? "★" : "☆"}</button>
         </div>
       `;
     })
     .join("");
 }
 
-async function quickCollectFromCal(sid) {
+async function onCalStarClick(sid, isWatching, name) {
   if (!state.settings.has_token) { toast("请先配置 Access Token", "error"); return; }
-  const res = await nativeCall("save_collection_review", sid, 3, 0, "", [], false);
-  if (!res.ok) { toast(res.error || "添加失败", "error"); return; }
-  toast("已加入「在看」🌸", "success");
-  await loadCollections(true);
+  if (!isWatching) {
+    // Optimistically add to watching list
+    const calItem = findCachedSubjectPreview(sid).subject;
+    if (calItem && !state.collections.items.some((x) => (x.subject_id || (x.subject && x.subject.id)) === sid)) {
+      state.collections.items.unshift({ subject_id: sid, type: 3, ep_status: 0, rate: 0, tags: [], comment: "", subject: calItem });
+      state.collections.total = Math.max(state.collections.total + 1, state.collections.items.length);
+      renderCalendar();
+    }
+    const res = await nativeCall("save_collection_review", sid, 3, 0, "", [], false);
+    if (!res.ok) {
+      toast(res.error || "添加失败", "error");
+      await loadCollections(true);
+      renderCalendar();
+      return;
+    }
+    toast("已加入「在看」🌸", "success");
+    loadCollections(true);
+    return;
+  }
+
+  // Already in watching -> show quick sheet to move out of watching or remove on web
+  document.getElementById("ep-sheet-content").innerHTML = `
+    <div style="font-weight:700;font-size:15px;margin-bottom:4px;">${esc(name || "该条目")} 已在「在看」中</div>
+    <div class="muted" style="margin-bottom:12px;">Bangumi 官方 API 不支持直接删除条目收藏记录，可一键移出「在看」或前往内置网页彻底删除：</div>
+    <div class="btn-row" style="margin-bottom:10px;">
+      <button class="btn-soft" onclick="moveCalStatus(${sid}, 1, '想看')">改为「想看」</button>
+      <button class="btn-outline" onclick="moveCalStatus(${sid}, 4, '搁置')">改为「搁置」</button>
+      <button class="btn-outline" onclick="moveCalStatus(${sid}, 5, '抛弃')">改为「抛弃」</button>
+      <button class="btn-outline" onclick="closeEpSheet(); openQuickEditSheet(${sid})">✏️ 修改评价</button>
+    </div>
+    <div class="btn-row">
+      <button class="btn-ghost-danger" style="padding-left:0;" onclick="closeEpSheet(); openWeb('/subject/${sid}', '在网页删除收藏')">🗑️ 去内置网页彻底删除收藏 ↗</button>
+    </div>
+  `;
+  state.epSheetOpen = true;
+  document.getElementById("ep-backdrop").hidden = false;
+  document.getElementById("ep-sheet").hidden = false;
+}
+
+async function moveCalStatus(sid, newType, label) {
+  closeEpSheet();
+  const existing = state.collections.items.find((x) => (x.subject_id || (x.subject && x.subject.id)) === sid) || {};
+  const res = await nativeCall(
+    "save_collection_review",
+    sid,
+    newType,
+    existing.rate || 0,
+    existing.comment || "",
+    Array.isArray(existing.tags) ? existing.tags : [],
+    Boolean(existing.private)
+  );
+  if (!res.ok) { toast(res.error || "修改状态失败", "error"); return; }
+  const idx = state.collections.items.findIndex((x) => (x.subject_id || (x.subject && x.subject.id)) === sid);
+  if (idx >= 0 && state.collections.status === 3) {
+    state.collections.items.splice(idx, 1);
+    state.collections.total = Math.max(0, state.collections.total - 1);
+  }
   renderCalendar();
+  toast(`已移出「在看」→「${label}」`, "success");
 }
 
 /* ---- Timeline Tab ---- */
@@ -1213,14 +1267,18 @@ function renderTimeline() {
           : rs.items.length
           ? rs.items
               .map((r) => {
-                const rn = (r.user && (r.user.nickname || r.user.username)) || "用户";
+                const ru = r.user || {};
+                const rn = ru.nickname || ru.username || "用户";
+                const rav = safeImg((ru.avatar && (ru.avatar.small || ru.avatar.medium)) || "");
                 return `
                   <div class="tl-reply">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                      <span><strong class="tl-user-link">${esc(rn)}</strong> <span class="muted">${formatTime(r.createdAt)}</span></span>
-                      <button class="tl-meta-action" style="font-size:11.5px;" onclick="setReplyTo(${it.id}, ${r.id}, '${escJs(rn)}')">回复</button>
+                    <div class="comm-head">
+                      ${rav ? `<img class="comm-avatar" src="${esc(rav)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="comm-avatar"></div>`}
+                      <strong class="tl-user-link">${esc(rn)}</strong>
+                      <span class="muted">${formatTime(r.createdAt)}</span>
+                      <button class="tl-meta-action" style="margin-left:auto;font-size:11.5px;" onclick="setReplyTo(${it.id}, ${r.id}, '${escJs(rn)}')">回复</button>
                     </div>
-                    <div style="margin-top:3px;">${esc(r.content || "")}</div>
+                    <div style="margin-top:2px;">${esc(r.content || "")}</div>
                   </div>
                 `;
               })
@@ -1572,12 +1630,16 @@ function renderDetailCommunity() {
     list.innerHTML = rows
       .map((c) => {
         const u = c.user || {};
+        const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
         return `
           <div class="tl-reply">
-            <strong>${esc(u.nickname || u.username || "用户")}</strong>
-            ${c.rate ? `<span class="badge-pill soft">★ ${c.rate}</span>` : ""}
-            <span class="muted">${formatTime(c.updatedAt)}</span>
-            <div style="margin-top:4px;">${esc(c.comment || "")}</div>
+            <div class="comm-head">
+              ${av ? `<img class="comm-avatar" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="comm-avatar"></div>`}
+              <strong>${esc(u.nickname || u.username || "用户")}</strong>
+              ${c.rate ? `<span class="badge-pill soft">★ ${c.rate}</span>` : ""}
+              <span class="muted" style="margin-left:auto;">${formatTime(c.updatedAt)}</span>
+            </div>
+            <div style="margin-top:3px;">${esc(c.comment || "")}</div>
             ${buildReactionsHtml(c.reactions || [], "comment", c.id, `/subject/${state.detail.subjectId}/comments`)}
           </div>
         `;
@@ -1586,11 +1648,17 @@ function renderDetailCommunity() {
   } else if (state.detail.communityTab === "reviews") {
     list.innerHTML = rows
       .map((r) => {
+        const u = r.user || {};
         const e = r.entry || {};
+        const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
         return `
           <div class="tl-reply">
-            <strong>${esc(e.title || "长评")}</strong>
-            <div class="muted" style="margin:4px 0 6px;">${esc((e.summary || "").slice(0, 120))}</div>
+            <div class="comm-head">
+              ${av ? `<img class="comm-avatar" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="comm-avatar"></div>`}
+              <strong style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.title || "长评")}</strong>
+              <span class="muted">${esc(u.nickname || u.username || "")}</span>
+            </div>
+            <div class="muted" style="margin:3px 0 6px;">${esc((e.summary || "").slice(0, 120))}</div>
             <button class="btn-soft btn-xs" onclick="openWeb('/blog/${e.id}', '长评')">💬 阅读全文并评论 (${e.replies || 0})</button>
           </div>
         `;
@@ -1598,16 +1666,22 @@ function renderDetailCommunity() {
       .join("");
   } else {
     list.innerHTML = rows
-      .map(
-        (t) => `
+      .map((t) => {
+        const u = t.creator || {};
+        const av = safeImg((u.avatar && (u.avatar.small || u.avatar.medium)) || "");
+        return `
           <div class="tl-reply">
-            <strong>${esc(t.title || "讨论")}</strong>
-            <div style="margin-top:6px;">
+            <div class="comm-head">
+              ${av ? `<img class="comm-avatar" src="${esc(av)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="comm-avatar"></div>`}
+              <strong style="flex:1;min-width:0;">${esc(t.title || "讨论")}</strong>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
+              <span class="muted">${esc(u.nickname || u.username || "")} · ${formatTime(t.updatedAt || t.createdAt)}</span>
               <button class="btn-soft btn-xs" onclick="openWeb('/subject/topic/${t.id}', '讨论')">💬 进入回复 (${t.replyCount || 0})</button>
             </div>
           </div>
-        `
-      )
+        `;
+      })
       .join("");
   }
 }
