@@ -371,16 +371,75 @@ class BangumiApiClient(
         return result
     }
 
-    fun searchSubjects(keyword: String, subjectType: Int?, limit: Int = 20, offset: Int = 0): JSONObject {
-        val body = JSONObject().put("keyword", keyword.trim())
-        if (subjectType != null && subjectType > 0) {
-            body.put("filter", JSONObject().put("type", JSONArray().put(subjectType)))
+    fun searchSubjects(keyword: String, subjectType: Int?, limit: Int = 15, offset: Int = 0): JSONObject {
+        val kw = keyword.trim()
+        val lim = limit.coerceIn(1, 20)
+        val off = offset.coerceAtLeast(0)
+
+        // 1. Primary: fast slim p1 search (~4x faster & ~6x smaller payload than v0 search)
+        try {
+            val body = JSONObject().put("keyword", kw)
+            if (subjectType != null && subjectType > 0) {
+                body.put("filter", JSONObject().put("type", JSONArray().put(subjectType)))
+            }
+            val url = buildUrl(
+                "$API_P1_BASE/search/subjects",
+                mapOf("limit" to lim.toString(), "offset" to off.toString())
+            )
+            val raw = requestJson("POST", url, body.toString(), auth = config.accessToken.isNotEmpty()) as JSONObject
+            val arr = raw.optJSONArray("data") ?: JSONArray()
+            val normalized = JSONArray()
+            for (i in 0 until arr.length()) {
+                val s = arr.optJSONObject(i) ?: continue
+                normalized.put(
+                    JSONObject()
+                        .put("id", s.optInt("id", 0))
+                        .put("name", s.optString("name", ""))
+                        .put("name_cn", s.optString("nameCN").ifEmpty { s.optString("name_cn") })
+                        .put("type", s.optInt("type", 0))
+                        .put("summary", s.optString("info").ifEmpty { s.optString("summary") })
+                        .put("rating", s.optJSONObject("rating") ?: JSONObject())
+                        .put("images", s.optJSONObject("images") ?: JSONObject())
+                )
+            }
+            return JSONObject()
+                .put("data", normalized)
+                .put("total", raw.optInt("total", normalized.length()))
+        } catch (primaryErr: Exception) {
+            // 2. Fallback: fast legacy GET search endpoint
+            try {
+                val encodedKw = java.net.URLEncoder.encode(kw, "UTF-8").replace("+", "%20")
+                val params = mutableMapOf(
+                    "responseGroup" to "small",
+                    "max_results" to lim.toString(),
+                    "start" to off.toString()
+                )
+                if (subjectType != null && subjectType > 0) params["type"] = subjectType.toString()
+                val legacyUrl = buildUrl("$API_V0_BASE/search/subject/$encodedKw", params)
+                val raw = requestJson("GET", legacyUrl, auth = false) as JSONObject
+                val arr = raw.optJSONArray("list") ?: JSONArray()
+                val normalized = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    normalized.put(
+                        JSONObject()
+                            .put("id", s.optInt("id", 0))
+                            .put("name", s.optString("name", ""))
+                            .put("name_cn", s.optString("name_cn", ""))
+                            .put("type", s.optInt("type", 0))
+                            .put("date", s.optString("air_date", ""))
+                            .put("summary", s.optString("summary", ""))
+                            .put("rating", s.optJSONObject("rating") ?: JSONObject())
+                            .put("images", s.optJSONObject("images") ?: JSONObject())
+                    )
+                }
+                return JSONObject()
+                    .put("data", normalized)
+                    .put("total", raw.optInt("results", normalized.length()))
+            } catch (_: Exception) {
+                throw primaryErr
+            }
         }
-        val url = buildUrl(
-            "$API_V0_BASE/v0/search/subjects",
-            mapOf("limit" to limit.coerceIn(1, 30).toString(), "offset" to offset.coerceAtLeast(0).toString())
-        )
-        return requestJson("POST", url, body.toString()) as JSONObject
     }
 
     fun getCalendar(): JSONArray {

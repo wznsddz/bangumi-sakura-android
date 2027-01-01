@@ -268,7 +268,7 @@ class AndroidBridge(
                 val stype = optNullableInt(args, 1)
                 val offset = optNullableInt(args, 2) ?: 0
                 if (kw.isBlank()) JSONObject().put("data", JSONArray()).put("total", 0)
-                else api.searchSubjects(kw, stype, 20, offset)
+                else api.searchSubjects(kw, stype, 15, offset)
             }
 
             "get_calendar" -> api.getCalendar()

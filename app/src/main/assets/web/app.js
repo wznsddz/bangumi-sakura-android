@@ -88,7 +88,7 @@ const state = {
     hasMore: false,
     loading: false,
   },
-  search: { keyword: "", subjectType: "", offset: 0, total: 0, items: [], loading: false },
+  search: { keyword: "", subjectType: "", offset: 0, total: 0, items: [], loading: false, seq: 0 },
   detail: {
     open: false,
     subjectId: null,
@@ -1204,16 +1204,33 @@ async function runSearch(reset = true) {
   const container = document.getElementById("search-container");
   const moreWrap = document.getElementById("search-more-wrap");
   if (!kw) { toast("请输入关键词", "info"); return; }
-  if (state.search.loading) return;
+  if (!reset && state.search.loading) return;
+
+  const mySeq = ++state.search.seq;
   state.search.loading = true;
+  state.search.keyword = kw;
+  state.search.subjectType = st;
   if (reset) {
     state.search.offset = 0;
     state.search.items = [];
-    container.innerHTML = `<div class="empty-box">搜索中...</div>`;
+    moreWrap.hidden = true;
+    container.innerHTML = `<div class="empty-box">搜索 “${esc(kw)}” 中...</div>`;
   }
   try {
     const res = await nativeCall("search_subjects", kw, st ? Number(st) : null, state.search.offset);
-    if (!res.ok) { toast(res.error || "搜索失败", "error"); return; }
+    if (state.search.seq !== mySeq) return;
+    if (!res.ok) {
+      toast(res.error || "搜索超时或失败", "error");
+      if (reset) {
+        container.innerHTML = `
+          <div class="empty-box">
+            <div style="margin-bottom:8px;">搜索失败：${esc(res.error || "请求超时")}</div>
+            <button class="btn-primary btn-sm" onclick="runSearch(true)">重试搜索 ↻</button>
+          </div>
+        `;
+      }
+      return;
+    }
     const rows = (res.data && res.data.data) || [];
     state.search.total = (res.data && res.data.total) || rows.length;
     state.search.items = reset ? rows : state.search.items.concat(rows);
@@ -1225,22 +1242,23 @@ async function runSearch(reset = true) {
             const name = s.name_cn || s.name || "";
             const cover = (s.images && (s.images.common || s.images.medium || s.images.small)) || "";
             const score = (s.rating && s.rating.score) || s.score || 0;
+            const rank = (s.rating && s.rating.rank) || 0;
             return `
               <article class="poster-card" onclick="openDetailSheet(${s.id})">
                 ${cover ? `<img class="poster-cover" src="${esc(cover)}" alt="" loading="lazy" />` : `<div class="poster-cover"></div>`}
                 <div class="poster-body">
                   <div class="poster-title">${esc(name)}</div>
-                  <div class="muted">${SUBJECT_TYPE_LABELS[s.type] || "条目"}${s.date ? ` · ${esc(s.date)}` : ""}${score ? ` · ★ ${Number(score).toFixed(1)}` : ""}</div>
-                  <div class="muted" style="margin-top:4px;">${esc((s.summary || "").slice(0, 70))}</div>
+                  <div class="muted">${SUBJECT_TYPE_LABELS[s.type] || "条目"}${rank ? ` · #${rank}` : ""}${score ? ` · ★ ${Number(score).toFixed(1)}` : ""}${s.date ? ` · ${esc(s.date)}` : ""}</div>
+                  <div class="muted" style="margin-top:4px;">${esc((s.summary || "").slice(0, 75))}</div>
                 </div>
               </article>
             `;
           })
           .join("")
-      : `<div class="empty-box">未找到相关条目</div>`;
+      : `<div class="empty-box">未找到与 “${esc(kw)}” 相关的条目</div>`;
     moreWrap.hidden = state.search.items.length >= state.search.total;
   } finally {
-    state.search.loading = false;
+    if (state.search.seq === mySeq) state.search.loading = false;
   }
 }
 
@@ -1586,6 +1604,9 @@ function bindEvents() {
 
   document.getElementById("btn-search-go").addEventListener("click", () => runSearch(true));
   document.getElementById("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(true); });
+  document.getElementById("search-type").addEventListener("change", () => {
+    if (document.getElementById("search-input").value.trim()) runSearch(true);
+  });
   document.getElementById("btn-search-more").addEventListener("click", () => runSearch(false));
 
   // Settings
