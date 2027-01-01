@@ -1493,7 +1493,43 @@ function renderSettings() {
   document.getElementById("select-domain").value = s.domain || "bgm.tv";
   document.getElementById("select-theme").value = s.theme || "light";
   document.getElementById("select-layout").value = s.default_collection_layout || "board";
+  renderWebLoginBadge();
 }
+
+function renderWebLoginBadge() {
+  const s = state.settings;
+  const badge = document.getElementById("web-login-badge");
+  const hint = document.getElementById("web-login-hint");
+  const logoutBtn = document.getElementById("btn-clear-web-login");
+  if (!badge || !hint) return;
+  if (s.next_logged_in) {
+    badge.textContent = "✓ 已登录";
+    badge.className = "badge-pill ok";
+    hint.textContent = "已检测到 Bangumi 持久化登录态，可直接写日志、贴表情与回复好友动态。";
+    if (logoutBtn) logoutBtn.hidden = false;
+  } else if (s.classic_logged_in) {
+    badge.textContent = "主站已登录";
+    badge.className = "badge-pill soft";
+    hint.textContent = "主站已登录；建议再点「登录 Bangumi」完成新站会话登录，即可直接原生贴表情和回复好友。";
+    if (logoutBtn) logoutBtn.hidden = false;
+  } else {
+    badge.textContent = "未登录";
+    badge.className = "badge-pill";
+    hint.textContent = "尚未登录内置浏览器。点「登录 Bangumi」登录一次即可长期保持，用于写日志、贴表情与回复好友。";
+    if (logoutBtn) logoutBtn.hidden = true;
+  }
+}
+
+async function refreshWebLoginStatus() {
+  const res = await nativeCall("get_web_login_status");
+  if (res.ok && res.data) {
+    state.settings.web_logged_in = Boolean(res.data.web_logged_in);
+    state.settings.next_logged_in = Boolean(res.data.next_logged_in);
+    state.settings.classic_logged_in = Boolean(res.data.classic_logged_in);
+    renderWebLoginBadge();
+  }
+}
+window.refreshWebLoginStatus = refreshWebLoginStatus;
 
 function openWeb(pathOrUrl, title = "Bangumi") {
   nativeCall("open_bangumi_window", pathOrUrl, title);
@@ -1617,6 +1653,16 @@ function bindEvents() {
   document.getElementById("btn-open-space").addEventListener("click", () => {
     const u = state.settings.cached_user && state.settings.cached_user.username;
     openWeb(u ? `/user/${u}` : "/", "我的主页");
+  });
+  document.getElementById("btn-clear-web-login").addEventListener("click", async () => {
+    const res = await nativeCall("clear_web_cookies");
+    if (res.ok) {
+      state.settings.web_logged_in = false;
+      state.settings.next_logged_in = false;
+      state.settings.classic_logged_in = false;
+      renderWebLoginBadge();
+      toast("已退出内置浏览器登录态", "info");
+    }
   });
 
   document.getElementById("btn-verify-token").addEventListener("click", async () => {

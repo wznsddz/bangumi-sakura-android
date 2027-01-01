@@ -24,7 +24,7 @@ class BangumiApiClient(
     companion object {
         private const val API_V0_BASE = "https://api.bgm.tv"
         private const val API_P1_BASE = "https://next.bgm.tv/p1"
-        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val JSON_MEDIA = "application/json".toMediaType()
 
         private val TIMELINE_SUBJECT_VERBS = mapOf(
             1 to "想读", 2 to "想看", 3 to "想听", 4 to "想玩",
@@ -73,13 +73,18 @@ class BangumiApiClient(
             }
         }
 
-        val body = jsonBody?.toRequestBody(JSON_MEDIA)
+        // Send exact "Content-Type: application/json" without "; charset=utf-8" (Bangumi strictly checks exact match)
+        val body = jsonBody?.toByteArray(Charsets.UTF_8)?.toRequestBody(JSON_MEDIA)
+        val emptyJsonBody = "{}".toByteArray(Charsets.UTF_8).toRequestBody(JSON_MEDIA)
+        if (body != null || method.uppercase() in setOf("POST", "PUT", "PATCH")) {
+            reqBuilder.header("Content-Type", "application/json")
+        }
         when (method.uppercase()) {
             "GET" -> reqBuilder.get()
             "HEAD" -> reqBuilder.head()
-            "POST" -> reqBuilder.post(body ?: "{}".toRequestBody(JSON_MEDIA))
-            "PUT" -> reqBuilder.put(body ?: "{}".toRequestBody(JSON_MEDIA))
-            "PATCH" -> reqBuilder.patch(body ?: "{}".toRequestBody(JSON_MEDIA))
+            "POST" -> reqBuilder.post(body ?: emptyJsonBody)
+            "PUT" -> reqBuilder.put(body ?: emptyJsonBody)
+            "PATCH" -> reqBuilder.patch(body ?: emptyJsonBody)
             "DELETE" -> if (body != null) reqBuilder.delete(body) else reqBuilder.delete()
         }
 

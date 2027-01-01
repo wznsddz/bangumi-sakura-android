@@ -116,6 +116,13 @@ class MainActivity : AppCompatActivity() {
         controller.isAppearanceLightNavigationBars = !isDark
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript("window.refreshWebLoginStatus && window.refreshWebLoginStatus()", null)
+        }
+    }
+
     override fun onDestroy() {
         bridge.shutdown()
         webView.destroy()

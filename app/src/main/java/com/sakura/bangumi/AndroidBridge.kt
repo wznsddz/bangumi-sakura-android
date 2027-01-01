@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import org.json.JSONArray
@@ -79,15 +80,46 @@ class AndroidBridge(
         return "https://${config.domain}$clean"
     }
 
+    private fun buildWebLoginStatus(): JSONObject {
+        val cm = CookieManager.getInstance()
+        val nextCookie = cm.getCookie("https://next.bgm.tv/") ?: ""
+        val classicCookie = (cm.getCookie("https://bgm.tv/") ?: "") + ";" +
+            (cm.getCookie("https://${config.domain}/") ?: "")
+        val nextLoggedIn = nextCookie.contains("chiiNextSessionID")
+        val classicLoggedIn = classicCookie.contains("chii_auth")
+        return JSONObject()
+            .put("web_logged_in", nextLoggedIn || classicLoggedIn)
+            .put("next_logged_in", nextLoggedIn)
+            .put("classic_logged_in", classicLoggedIn)
+    }
+
+    private fun publicSettingsWithLogin(): JSONObject {
+        val st = buildWebLoginStatus()
+        return config.toPublicJson().apply {
+            put("web_logged_in", st.optBoolean("web_logged_in"))
+            put("next_logged_in", st.optBoolean("next_logged_in"))
+            put("classic_logged_in", st.optBoolean("classic_logged_in"))
+        }
+    }
+
     private fun dispatch(method: String, args: JSONArray): Any {
         return when (method) {
-            "get_settings" -> config.toPublicJson()
+            "get_settings" -> publicSettingsWithLogin()
+
+            "get_web_login_status" -> buildWebLoginStatus()
+
+            "clear_web_cookies" -> {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies(null)
+                cm.flush()
+                buildWebLoginStatus()
+            }
 
             "set_theme" -> {
                 val theme = optNullableString(args, 0) ?: "light"
                 config.theme = theme
                 mainHandler.post { activity.applySystemBars(config.theme) }
-                config.toPublicJson()
+                publicSettingsWithLogin()
             }
 
             "save_settings" -> {
@@ -102,7 +134,7 @@ class AndroidBridge(
                 }
                 optNullableString(args, 3)?.let { config.userAgent = it }
                 optNullableString(args, 4)?.let { config.defaultLayout = it }
-                config.toPublicJson()
+                publicSettingsWithLogin()
             }
 
             "verify_token" -> {
@@ -110,14 +142,14 @@ class AndroidBridge(
                 if (!overrideToken.isNullOrBlank()) config.accessToken = overrideToken
                 val me = api.getMe()
                 config.cachedUser = me
-                JSONObject().put("user", me).put("settings", config.toPublicJson())
+                JSONObject().put("user", me).put("settings", publicSettingsWithLogin())
             }
 
             "clear_token" -> {
                 config.accessToken = ""
                 config.cachedUser = JSONObject()
                 airingCache.clear()
-                config.toPublicJson()
+                publicSettingsWithLogin()
             }
 
             "get_collections" -> {

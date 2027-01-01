@@ -150,13 +150,15 @@
         <div class="card-block">
           <div class="card-block-head">
             <h3>🌐 内置共享登录态窗口</h3>
+            <span class="badge-pill" id="web-login-badge">未登录</span>
           </div>
-          <p class="card-desc">用于写日志、发时间线吐槽、回复好友评论并通过 Cloudflare Turnstile 人机验证，登录一次即可长期保持。</p>
+          <p class="card-desc" id="web-login-hint">用于写日志、发时间线吐槽、原生贴表情与回复好友动态，登录一次即可长期保持。</p>
           <div class="btn-row wrap">
             <button class="btn-primary" id="btn-open-login">登录 Bangumi</button>
             <button class="btn-soft" id="btn-open-blog">✍️ 写日志</button>
             <button class="btn-soft" id="btn-open-say">💬 发吐槽</button>
             <button class="btn-soft" id="btn-open-space">👤 我的主页</button>
+            <button class="btn-ghost-danger" id="btn-clear-web-login" hidden>退出内置登录</button>
           </div>
         </div>
 
