@@ -8,12 +8,16 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : AppCompatActivity() {
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var config: AppConfig
     private lateinit var bridge: AndroidBridge
@@ -23,10 +27,36 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         config = AppConfig(this)
-        applySystemBars(config.theme)
 
-        webView = WebView(this)
-        setContentView(webView)
+        rootContainer = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        rootContainer.addView(webView)
+        setContentView(rootContainer)
+
+        // Respect Android 15+ edge-to-edge status bar, display cutout, IME, and navigation bar
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomPadding = maxOf(bars.bottom, ime.bottom)
+            view.setPadding(bars.left, bars.top, bars.right, bottomPadding)
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
+
+        applySystemBars(config.theme)
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -72,10 +102,12 @@ class MainActivity : AppCompatActivity() {
 
     fun applySystemBars(theme: String) {
         val isDark = theme == "dark"
-        val bg = if (isDark) Color.parseColor("#151113") else Color.parseColor("#FAF6F7")
-        val nav = if (isDark) Color.parseColor("#1E181B") else Color.parseColor("#FFFFFF")
-        window.statusBarColor = bg
-        window.navigationBarColor = nav
+        val barColor = if (isDark) Color.parseColor("#1E181B") else Color.parseColor("#FFFFFF")
+        rootContainer.setBackgroundColor(barColor)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = barColor
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = barColor
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !isDark
         controller.isAppearanceLightNavigationBars = !isDark

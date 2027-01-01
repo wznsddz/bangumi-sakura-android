@@ -19,6 +19,8 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 class BangumiWebActivity : AppCompatActivity() {
@@ -135,6 +137,16 @@ class BangumiWebActivity : AppCompatActivity() {
         }
         root.addView(webView)
         setContentView(root)
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(root)
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
