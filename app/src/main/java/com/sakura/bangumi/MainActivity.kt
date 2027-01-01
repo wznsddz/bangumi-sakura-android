@@ -46,14 +46,21 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootContainer)
 
         // Respect Android 15+ edge-to-edge status bar, display cutout, IME, and navigation bar
+        // Avoid double bottom padding with WebView env(safe-area-inset-bottom) and keep gesture-bar spacing tight
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
             val bars = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            val tappable = windowInsets.getInsets(WindowInsetsCompat.Type.tappableElement())
             val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            val bottomPadding = maxOf(bars.bottom, ime.bottom)
+            val navBottom = if (tappable.bottom > 0) {
+                bars.bottom
+            } else {
+                minOf(bars.bottom, (10 * resources.displayMetrics.density).toInt())
+            }
+            val bottomPadding = maxOf(navBottom, ime.bottom)
             view.setPadding(bars.left, bars.top, bars.right, bottomPadding)
-            windowInsets
+            WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(rootContainer)
 

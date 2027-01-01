@@ -169,8 +169,8 @@ button {
 /* Bottom Navigation */
 .bottom-nav {
   flex-shrink: 0;
-  height: calc(60px + env(safe-area-inset-bottom, 0px));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  height: 54px;
+  padding: 2px 0;
   background: var(--bg-surface);
   border-top: 1px solid var(--border);
   display: grid;
@@ -1156,7 +1156,7 @@ html[data-theme="dark"] .tl-meta-action {
   bottom: 0;
   background: var(--bg-surface);
   border-radius: 20px 20px 0 0;
-  padding: 10px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 16px 18px;
   z-index: 70;
   box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.26);
   max-height: 86vh;
@@ -1775,7 +1775,7 @@ html[data-theme="dark"] .char-name {
 .toast-wrap {
   position: fixed;
   left: 50%;
-  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  bottom: 66px;
   transform: translateX(-50%);
   z-index: 120;
   display: flex;
