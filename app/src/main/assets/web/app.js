@@ -677,8 +677,8 @@ function buildBoardRowHtml(item) {
     <div class="board-row">
       ${cover ? `<img class="board-thumb" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" onclick="openDetailSheet(${sid})" />` : `<div class="board-thumb" onclick="openDetailSheet(${sid})"></div>`}
       <div class="board-main">
-        <div class="board-title-line">
-          <span class="board-title" onclick="openDetailSheet(${sid})">${esc(name)}</span>
+        <div class="board-title-line" onclick="openDetailSheet(${sid})">
+          <span class="board-title">${esc(name)}</span>
           <span class="board-count">[${epDone}/${epTotal || "??"}]</span>
           <button class="board-edit" onclick="event.stopPropagation(); openQuickEditSheet(${sid})">edit</button>
         </div>
@@ -703,10 +703,10 @@ function buildPosterCardHtml(item, wd) {
   const showPlus = stype === 2 || stype === 6;
 
   return `
-    <article class="poster-card">
-      ${cover ? `<img class="poster-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" onclick="openDetailSheet(${sid})" />` : `<div class="poster-cover"></div>`}
+    <article class="poster-card" onclick="openDetailSheet(${sid})">
+      ${cover ? `<img class="poster-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="poster-cover"></div>`}
       <div class="poster-body">
-        <div class="poster-title" onclick="openDetailSheet(${sid})">${esc(name)}</div>
+        <div class="poster-title">${esc(name)}</div>
         <div class="muted">已看 ${epDone} / ${air ? `更新至 ${air.latest_aired_sort ?? air.aired_count}` : `${epTotal || "?"}`} 话</div>
         <div class="progress-bar">
           ${aPct > 0 ? `<div class="progress-aired" style="width:${aPct}%"></div>` : ""}
@@ -715,8 +715,8 @@ function buildPosterCardHtml(item, wd) {
         <div class="btn-row" style="margin-top:auto;padding-top:4px;">
           ${unwatched > 0 ? `<span class="badge-pill alert">有 ${unwatched} 话未看</span>` : ""}
           ${wd && wd.day ? `<span class="badge-pill soft">${WEEKDAY_NAMES[wd.day]}</span>` : ""}
-          ${showPlus ? `<button class="btn-primary btn-xs" style="margin-left:auto;" onclick="quickPlusOne(${sid})">+1 话</button>` : ""}
-          <button class="btn-soft btn-xs" onclick="openQuickEditSheet(${sid})">edit</button>
+          ${showPlus ? `<button class="btn-primary btn-xs" style="margin-left:auto;" onclick="event.stopPropagation(); quickPlusOne(${sid})">+1 话</button>` : ""}
+          <button class="btn-soft btn-xs" onclick="event.stopPropagation(); openQuickEditSheet(${sid})">edit</button>
         </div>
       </div>
     </article>
@@ -1725,16 +1725,34 @@ function renderDetailSheet() {
 
 async function detailToggleEp(epId, nextStatus) {
   if (!state.settings.has_token) { toast("请先配置 Access Token", "error"); return; }
+  const sid = state.detail.subjectId;
+  haptic(nextStatus === 2 ? "confirm" : "tick");
   if (!state.detail.bundle.collection) {
-    await nativeCall("save_collection_review", state.detail.subjectId, 3, 0, "", [], false);
+    await nativeCall("save_collection_review", sid, 3, 0, "", [], false);
     state.detail.bundle.collection = { type: 3 };
   }
-  const res = await nativeCall("set_episode_status", epId, nextStatus, state.detail.subjectId);
+  const res = await nativeCall("set_episode_status", epId, nextStatus, sid);
   if (!res.ok) { toast(res.error || "更新失败", "error"); return; }
   const eps = (state.detail.bundle.episodes && state.detail.bundle.episodes.data) || [];
   const target = eps.find((e) => e.episode && e.episode.id === epId);
   if (target) target.type = nextStatus;
-  delete state.collections.airingById[state.detail.subjectId];
+
+  // Sync updated episode state back to collections list & airing cache immediately
+  const mainEps = eps.filter((x) => ((x.episode || {}).type || 0) === 0);
+  const doneCount = mainEps.filter((x) => (x.type || 0) === 2).length;
+  const col = state.collections.items.find((x) => (x.subject_id || (x.subject && x.subject.id)) === sid);
+  if (col) col.ep_status = doneCount;
+
+  const air = state.collections.airingById[sid];
+  if (air && Array.isArray(air.episodes)) {
+    const aep = air.episodes.find((e) => e.id === epId);
+    if (aep) aep.status = nextStatus;
+    air.watched_aired = air.episodes.filter((e) => e.status === 2 && epAiringState(e) === "aired").length;
+    air.unwatched_aired = Math.max(0, (air.aired_count || 0) - air.watched_aired);
+    cacheSave("bgm_airing_v1", state.collections.airingById);
+  }
+  if (state.collections.items.length) renderCollections();
+
   renderDetailSheet();
   renderDetailCommunity();
   toast(nextStatus === 2 ? "已标记看过 🌸" : "已撤销", "success");

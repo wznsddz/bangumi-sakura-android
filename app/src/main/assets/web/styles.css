@@ -1326,6 +1326,12 @@ html[data-theme="dark"] .tl-meta-action {
   transform: translateY(0) scale(1);
 }
 
+.sheet-backdrop:not(.open),
+.bottom-sheet:not(.open),
+.full-sheet:not(.open) {
+  pointer-events: none;
+}
+
 .full-sheet[hidden], .bottom-sheet[hidden], .sheet-backdrop[hidden] {
   display: none;
 }
@@ -1499,6 +1505,10 @@ html[data-theme="dark"] .tl-meta-action {
 .poster-card:active,
 .tl-subject-card:active {
   transform: scale(0.985);
+}
+
+.detail-scroll .poster-card:active {
+  transform: none;
 }
 
 .cal-row:active {
