@@ -765,7 +765,6 @@ function openEpSheet(sid, epId) {
     </div>
     <div class="btn-row">
       <button class="btn-primary" onclick="setBoardEp(${sid}, ${ep.id}, 2)">看过</button>
-      <button class="btn-soft" onclick="watchUpToBoardEp(${sid}, ${ep.id})">看到此话</button>
       <button class="btn-outline" onclick="setBoardEp(${sid}, ${ep.id}, 1)">想看</button>
       <button class="btn-outline" onclick="setBoardEp(${sid}, ${ep.id}, 3)">抛弃</button>
       <button class="btn-outline" onclick="setBoardEp(${sid}, ${ep.id}, 0)">撤销</button>
