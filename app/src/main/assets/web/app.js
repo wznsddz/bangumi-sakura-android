@@ -220,13 +220,106 @@ function formatTime(ts) {
   return `${d.getMonth() + 1}-${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+function haptic(kind = "tick") {
+  try {
+    if (window.AndroidBridge && typeof window.AndroidBridge.haptic === "function") {
+      window.AndroidBridge.haptic(kind);
+    }
+  } catch {}
+}
+
+function showAnimatedOverlay(backdropId, panelId) {
+  const bd = document.getElementById(backdropId);
+  const panel = document.getElementById(panelId);
+  if (!bd || !panel) return;
+  if (panel.__closeTimer) {
+    clearTimeout(panel.__closeTimer);
+    panel.__closeTimer = null;
+  }
+  panel.style.transform = "";
+  bd.hidden = false;
+  panel.hidden = false;
+  void panel.offsetWidth;
+  bd.classList.add("open");
+  panel.classList.add("open");
+}
+
+function hideAnimatedOverlay(backdropId, panelId) {
+  const bd = document.getElementById(backdropId);
+  const panel = document.getElementById(panelId);
+  if (!bd || !panel) return;
+  bd.classList.remove("open");
+  panel.classList.remove("open");
+  panel.style.transform = "";
+  if (panel.__closeTimer) clearTimeout(panel.__closeTimer);
+  panel.__closeTimer = setTimeout(() => {
+    bd.hidden = true;
+    panel.hidden = true;
+    panel.__closeTimer = null;
+  }, 240);
+}
+
+function bindSheetSwipeToClose(sheetId, onClose) {
+  const sheet = document.getElementById(sheetId);
+  if (!sheet) return;
+  let startY = 0;
+  let deltaY = 0;
+  let tracking = false;
+
+  sheet.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1 || sheet.scrollTop > 2) return;
+    startY = e.touches[0].clientY;
+    deltaY = 0;
+    tracking = true;
+  }, { passive: true });
+
+  sheet.addEventListener("touchmove", (e) => {
+    if (!tracking) return;
+    const dy = e.touches[0].clientY - startY;
+    if (dy <= 0) {
+      if (deltaY > 0) {
+        deltaY = 0;
+        sheet.style.transform = "";
+      }
+      return;
+    }
+    if (sheet.scrollTop > 2) {
+      tracking = false;
+      sheet.classList.remove("dragging");
+      sheet.style.transform = "";
+      return;
+    }
+    deltaY = dy;
+    sheet.classList.add("dragging");
+    sheet.style.transform = `translateY(${Math.min(dy, 360)}px)`;
+  }, { passive: true });
+
+  const endDrag = () => {
+    if (!tracking) return;
+    tracking = false;
+    sheet.classList.remove("dragging");
+    if (deltaY > 75) {
+      haptic("tick");
+      onClose();
+    } else {
+      sheet.style.transform = "";
+    }
+    deltaY = 0;
+  };
+  sheet.addEventListener("touchend", endDrag, { passive: true });
+  sheet.addEventListener("touchcancel", endDrag, { passive: true });
+}
+
 function toast(msg, kind = "info") {
   const wrap = document.getElementById("toast-wrap");
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = msg;
   wrap.appendChild(el);
-  setTimeout(() => el.remove(), 2600);
+  setTimeout(() => {
+    el.classList.add("leaving");
+    setTimeout(() => el.remove(), 220);
+  }, 2400);
 }
 
 function applyTheme(theme) {
@@ -283,10 +376,20 @@ function applyCalendarData(data) {
 
 /* ---- Navigation & Android Back Button ---- */
 function switchTab(tab) {
+  if (state.activeTab !== tab) haptic("tick");
   state.activeTab = tab;
   document.getElementById("topbar-title").textContent = TAB_TITLES[tab] || "Bangumi";
   document.querySelectorAll(".bnav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-  document.querySelectorAll(".tab-view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
+  document.querySelectorAll(".tab-view").forEach((v) => {
+    const isTarget = v.id === `view-${tab}`;
+    if (isTarget) {
+      v.classList.remove("active");
+      void v.offsetWidth;
+      v.classList.add("active");
+    } else {
+      v.classList.remove("active");
+    }
+  });
   document.getElementById("main-scroll").scrollTop = 0;
 
   if (tab === "collections") {
@@ -450,6 +553,7 @@ async function retrySingleAiring(sid) {
 }
 
 function setWdFilter(val) {
+  haptic("tick");
   state.collections.weekdayFilter = val;
   renderCollections();
 }
@@ -659,9 +763,9 @@ async function openQuickEditSheet(sid) {
     saving: false,
   };
 
-  document.getElementById("edit-backdrop").hidden = false;
-  document.getElementById("edit-sheet").hidden = false;
   renderQuickEditSheet();
+  haptic("tap");
+  showAnimatedOverlay("edit-backdrop", "edit-sheet");
 
   // Hydrate popular subject tags in background if not cached yet
   if (!state.quickEdit.subjectTags.length) {
@@ -679,8 +783,7 @@ async function openQuickEditSheet(sid) {
 
 function closeQuickEditSheet() {
   state.quickEdit.open = false;
-  document.getElementById("edit-backdrop").hidden = true;
-  document.getElementById("edit-sheet").hidden = true;
+  hideAnimatedOverlay("edit-backdrop", "edit-sheet");
 }
 
 function toggleQuickEditTag(tag) {
@@ -817,6 +920,7 @@ async function submitQuickEdit() {
     }
     closeQuickEditSheet();
     renderCollections();
+    haptic("confirm");
     toast("修改已保存到 Bangumi 🌸", "success");
   } finally {
     q.saving = false;
@@ -850,18 +954,18 @@ function openEpSheet(sid, epId) {
     </div>
   `;
   state.epSheetOpen = true;
-  document.getElementById("ep-backdrop").hidden = false;
-  document.getElementById("ep-sheet").hidden = false;
+  haptic("tap");
+  showAnimatedOverlay("ep-backdrop", "ep-sheet");
 }
 
 function closeEpSheet() {
   state.epSheetOpen = false;
-  document.getElementById("ep-backdrop").hidden = true;
-  document.getElementById("ep-sheet").hidden = true;
+  hideAnimatedOverlay("ep-backdrop", "ep-sheet");
 }
 
 async function setBoardEp(sid, epId, status) {
   closeEpSheet();
+  haptic(status === 2 ? "confirm" : "tick");
   const res = await nativeCall("set_episode_status", epId, status, sid);
   if (!res.ok) { toast(res.error || "更新失败", "error"); return; }
   const air = state.collections.airingById[sid];
@@ -875,6 +979,8 @@ async function setBoardEp(sid, epId, status) {
     if (col) col.ep_status = done;
   }
   renderCollections();
+  const cell = document.querySelector(`.ep-cell[onclick*="openEpSheet(${sid}, ${epId})"]`);
+  if (cell) cell.classList.add("pop-anim");
   toast(status === 2 ? "已标记看过 🌸" : "已更新章节状态", "success");
 }
 
@@ -962,12 +1068,15 @@ function renderCalendar() {
 async function onCalStarClick(sid, isWatching, name) {
   if (!state.settings.has_token) { toast("请先配置 Access Token", "error"); return; }
   if (!isWatching) {
+    haptic("confirm");
     // Optimistically add to watching list
     const calItem = findCachedSubjectPreview(sid).subject;
     if (calItem && !state.collections.items.some((x) => (x.subject_id || (x.subject && x.subject.id)) === sid)) {
       state.collections.items.unshift({ subject_id: sid, type: 3, ep_status: 0, rate: 0, tags: [], comment: "", subject: calItem });
       state.collections.total = Math.max(state.collections.total + 1, state.collections.items.length);
       renderCalendar();
+      const starBtn = document.querySelector(`.cal-star[onclick*="onCalStarClick(${sid},"]`);
+      if (starBtn) starBtn.classList.add("pop-anim");
     }
     const res = await nativeCall("save_collection_review", sid, 3, 0, "", [], false);
     if (!res.ok) {
@@ -996,8 +1105,8 @@ async function onCalStarClick(sid, isWatching, name) {
     </div>
   `;
   state.epSheetOpen = true;
-  document.getElementById("ep-backdrop").hidden = false;
-  document.getElementById("ep-sheet").hidden = false;
+  haptic("tap");
+  showAnimatedOverlay("ep-backdrop", "ep-sheet");
 }
 
 async function moveCalStatus(sid, newType, label) {
@@ -1411,8 +1520,8 @@ async function openDetailSheet(sid) {
   state.detail.communityTab = "comments";
   state.detail.communityData = null;
 
-  document.getElementById("detail-backdrop").hidden = false;
-  document.getElementById("detail-sheet").hidden = false;
+  haptic("tap");
+  showAnimatedOverlay("detail-backdrop", "detail-sheet");
 
   // 1. Instant 0ms render from already-loaded preview + cached episodes
   const preview = findCachedSubjectPreview(sid);
@@ -1487,8 +1596,7 @@ async function openDetailSheet(sid) {
 
 function closeDetailSheet() {
   state.detail.open = false;
-  document.getElementById("detail-backdrop").hidden = true;
-  document.getElementById("detail-sheet").hidden = true;
+  hideAnimatedOverlay("detail-backdrop", "detail-sheet");
 }
 
 function renderDetailSheet() {
@@ -1755,21 +1863,30 @@ function openWeb(pathOrUrl, title = "Bangumi") {
 
 function closeComposeSheet() {
   state.composeOpen = false;
-  document.getElementById("compose-backdrop").hidden = true;
-  document.getElementById("compose-sheet").hidden = true;
+  hideAnimatedOverlay("compose-backdrop", "compose-sheet");
 }
 
 /* ---- Event Bindings & Boot ---- */
 function bindEvents() {
+  bindSheetSwipeToClose("compose-sheet", closeComposeSheet);
+  bindSheetSwipeToClose("ep-sheet", closeEpSheet);
+  bindSheetSwipeToClose("edit-sheet", closeQuickEditSheet);
+
   document.querySelectorAll(".bnav-item").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 
   document.getElementById("btn-theme-toggle").addEventListener("click", async () => {
+    haptic("tick");
     const next = state.settings.theme === "dark" ? "light" : "dark";
     applyTheme(next);
     await nativeCall("set_theme", next);
   });
 
   document.getElementById("btn-refresh").addEventListener("click", async () => {
+    haptic("tick");
+    const btn = document.getElementById("btn-refresh");
+    btn.classList.remove("spinning");
+    void btn.offsetWidth;
+    btn.classList.add("spinning");
     if (state.activeTab === "collections") {
       await nativeCall("clear_airing_cache");
       state.collections.airingById = {};
@@ -1785,9 +1902,9 @@ function bindEvents() {
   });
 
   document.getElementById("btn-quick-compose").addEventListener("click", () => {
+    haptic("tap");
     state.composeOpen = true;
-    document.getElementById("compose-backdrop").hidden = false;
-    document.getElementById("compose-sheet").hidden = false;
+    showAnimatedOverlay("compose-backdrop", "compose-sheet");
   });
   document.getElementById("compose-backdrop").addEventListener("click", closeComposeSheet);
   document.getElementById("btn-sheet-say").addEventListener("click", () => { closeComposeSheet(); openWeb("/timeline", "发时间线吐槽"); });
@@ -1831,6 +1948,7 @@ function bindEvents() {
 
   document.querySelectorAll("#calendar-day-bar .day-pill").forEach((b) => {
     b.addEventListener("click", () => {
+      haptic("tick");
       state.calendar.selectedDay = Number(b.dataset.day);
       renderCalendar();
     });
@@ -1838,6 +1956,7 @@ function bindEvents() {
 
   document.querySelectorAll("#timeline-mode-seg .seg-btn").forEach((b) => {
     b.addEventListener("click", () => {
+      haptic("tick");
       document.querySelectorAll("#timeline-mode-seg .seg-btn").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       state.timeline.mode = b.dataset.mode;
@@ -1846,6 +1965,7 @@ function bindEvents() {
   });
   document.querySelectorAll("#timeline-cat-row .chip-tab").forEach((b) => {
     b.addEventListener("click", () => {
+      haptic("tick");
       document.querySelectorAll("#timeline-cat-row .chip-tab").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       state.timeline.cat = b.dataset.cat;

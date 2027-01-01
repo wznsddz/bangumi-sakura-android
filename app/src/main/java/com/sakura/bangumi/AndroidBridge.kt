@@ -2,8 +2,10 @@ package com.sakura.bangumi
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.HapticFeedbackConstants
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -22,6 +24,22 @@ class AndroidBridge(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val airingCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
     private val bundleCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
+
+    @JavascriptInterface
+    fun haptic(kind: String) {
+        mainHandler.post {
+            val code = when (kind) {
+                "confirm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.CONFIRM
+                } else {
+                    HapticFeedbackConstants.VIRTUAL_KEY
+                }
+                "tap" -> HapticFeedbackConstants.KEYBOARD_TAP
+                else -> HapticFeedbackConstants.CLOCK_TICK
+            }
+            webView.performHapticFeedback(code)
+        }
+    }
 
     @JavascriptInterface
     fun invoke(callId: Int, method: String, argsJson: String) {
