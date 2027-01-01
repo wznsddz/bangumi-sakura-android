@@ -50,8 +50,15 @@ class AndroidBridge(
                 JSONObject().put("ok", true).put("data", data)
             } catch (e: BangumiApiException) {
                 JSONObject().put("ok", false).put("error", e.message).put("status_code", e.statusCode)
+            } catch (e: java.util.concurrent.ExecutionException) {
+                val cause = e.cause
+                if (cause is BangumiApiException) {
+                    JSONObject().put("ok", false).put("error", cause.message).put("status_code", cause.statusCode)
+                } else {
+                    JSONObject().put("ok", false).put("error", cause?.message ?: "网络请求超时，请重试").put("status_code", 500)
+                }
             } catch (e: Exception) {
-                JSONObject().put("ok", false).put("error", "内部错误：${e.message ?: e.javaClass.simpleName}").put("status_code", 500)
+                JSONObject().put("ok", false).put("error", e.message ?: "请求失败，请稍后重试").put("status_code", 500)
             }
             val quoted = JSONObject.quote(response.toString())
             mainHandler.post {
@@ -229,7 +236,9 @@ class AndroidBridge(
                         try { ensureUsername() } catch (_: Exception) { null }
                     } else null
                     val bundle = api.getSubjectBundleParallel(sid, uname)
-                    bundleCache[sid] = now to bundle
+                    if (!bundle.optBoolean("partial", false)) {
+                        bundleCache[sid] = now to bundle
+                    }
                     bundle
                 }
             }

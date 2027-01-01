@@ -37,9 +37,9 @@ class BangumiApiClient(
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -48,7 +48,9 @@ class BangumiApiClient(
         .readTimeout(6, TimeUnit.SECONDS)
         .build()
 
-    private val ioPool = Executors.newFixedThreadPool(6)
+    // Keep background batch hydration isolated from foreground user-triggered detail requests
+    private val batchPool = Executors.newFixedThreadPool(3)
+    private val detailPool = Executors.newFixedThreadPool(4)
 
     private fun buildUrl(base: String, params: Map<String, String?> = emptyMap()): String {
         val builder = base.toHttpUrl().newBuilder()
@@ -353,7 +355,7 @@ class BangumiApiClient(
         if (unique.isEmpty()) return result
 
         val futures = unique.map { sid ->
-            ioPool.submit<Pair<Int, JSONObject?>> {
+            batchPool.submit<Pair<Int, JSONObject?>> {
                 var lastSummary: JSONObject? = null
                 for (attempt in 0..1) {
                     try {
@@ -362,7 +364,7 @@ class BangumiApiClient(
                         break
                     } catch (_: Exception) {
                         if (attempt == 0) {
-                            try { Thread.sleep(200) } catch (_: InterruptedException) {}
+                            try { Thread.sleep(250) } catch (_: InterruptedException) {}
                         }
                     }
                 }
@@ -376,26 +378,64 @@ class BangumiApiClient(
         return result
     }
 
+    private fun <T> withRetry(block: () -> T): T {
+        var lastErr: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                return block()
+            } catch (e: BangumiApiException) {
+                lastErr = e
+                // Don't retry client errors like 401/403/404
+                if (e.statusCode in 400..499 && e.statusCode != 429) throw e
+                if (attempt == 0) {
+                    try { Thread.sleep(300) } catch (_: InterruptedException) {}
+                }
+            } catch (e: Exception) {
+                lastErr = e
+                if (attempt == 0) {
+                    try { Thread.sleep(300) } catch (_: InterruptedException) {}
+                }
+            }
+        }
+        throw lastErr ?: BangumiApiException("网络请求失败，请稍后重试", 0)
+    }
+
     fun getSubjectBundleParallel(subjectId: Int, username: String?): JSONObject {
-        val subjFut = ioPool.submit<JSONObject> { getSubject(subjectId) }
-        val epsFut = ioPool.submit<JSONObject> { getUserEpisodes(subjectId, 100, 0) }
+        val subjFut = detailPool.submit<Pair<JSONObject?, String?>> {
+            try { withRetry { getSubject(subjectId) } to null }
+            catch (e: Exception) { null to (e.message ?: "条目信息加载超时") }
+        }
+        val epsFut = detailPool.submit<Pair<JSONObject?, String?>> {
+            try { withRetry { getUserEpisodes(subjectId, 100, 0) } to null }
+            catch (e: Exception) { null to (e.message ?: "分集列表加载超时") }
+        }
         val colFut = if (!username.isNullOrEmpty()) {
-            ioPool.submit<JSONObject?> {
-                try { getUserSubjectCollection(username, subjectId) } catch (_: Exception) { null }
+            detailPool.submit<JSONObject?> {
+                try { withRetry { getUserSubjectCollection(username, subjectId) } }
+                catch (_: Exception) { null }
             }
         } else null
 
-        val subject = subjFut.get()
-        val episodes = epsFut.get()
+        val (subject, subjErr) = subjFut.get()
+        val (episodes, epsErr) = epsFut.get()
         val collection: Any = colFut?.get() ?: JSONObject.NULL
+
+        if (subject == null && episodes == null) {
+            throw BangumiApiException(subjErr ?: epsErr ?: "条目详情加载超时，请重试", 0)
+        }
+
         return JSONObject()
-            .put("subject", subject)
+            .put("subject", subject ?: JSONObject().put("id", subjectId))
             .put("collection", collection)
-            .put("episodes", episodes)
+            .put("episodes", episodes ?: JSONObject().put("data", JSONArray()).put("total", 0))
+            .put("subject_error", subjErr ?: JSONObject.NULL)
+            .put("episodes_error", epsErr ?: JSONObject.NULL)
+            .put("partial", subjErr != null || epsErr != null)
     }
 
     fun shutdown() {
-        ioPool.shutdownNow()
+        batchPool.shutdownNow()
+        detailPool.shutdownNow()
     }
 
     fun searchSubjects(keyword: String, subjectType: Int?, limit: Int = 15, offset: Int = 0): JSONObject {

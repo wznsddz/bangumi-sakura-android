@@ -512,6 +512,11 @@ async function hydrateAiring(rows, force = false) {
   const CHUNK_SIZE = 5;
   for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
     if (state.collections.hydrateSeq !== mySeq) return;
+    // Pause background batch hydration while user is viewing a Detail Sheet so foreground gets full bandwidth
+    while (state.detail.open && state.collections.hydrateSeq === mySeq) {
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    if (state.collections.hydrateSeq !== mySeq) return;
     const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
     try {
       const res = await nativeCall("get_airing_progress_batch", chunk, force);
@@ -1564,14 +1569,35 @@ async function openDetailSheet(sid) {
 
   if (!bundleRes.ok) {
     if (!state.detail.bundle) {
-      document.getElementById("detail-body").innerHTML = `<div class="empty-box">${esc(bundleRes.error)}</div>`;
+      document.getElementById("detail-body").innerHTML = `
+        <div class="empty-box">
+          <div style="margin-bottom:10px;">${esc(bundleRes.error || "加载超时")}</div>
+          <button class="btn-primary btn-sm" onclick="openDetailSheet(${sid})">重试加载 ↻</button>
+        </div>
+      `;
     } else {
-      toast(bundleRes.error || "刷新条目详情失败", "error");
+      state.detail.bundle._loading = false;
+      state.detail.bundle._error = bundleRes.error || "网络超时";
+      renderDetailSheet();
+      toast(bundleRes.error || "刷新条目详情超时", "error");
     }
     return;
   }
 
-  state.detail.bundle = bundleRes.data;
+  // Merge with existing preview if partial response missed subject fields
+  const prevSubj = (state.detail.bundle && state.detail.bundle.subject) || {};
+  const nextSubj = bundleRes.data.subject || {};
+  const mergedSubj = bundleRes.data.subject_error ? { ...prevSubj, ...nextSubj } : nextSubj;
+  const prevEps = state.detail.bundle && state.detail.bundle.episodes;
+  const nextEps = bundleRes.data.episodes;
+  const mergedEps = bundleRes.data.episodes_error && prevEps && prevEps.data && prevEps.data.length ? prevEps : nextEps;
+
+  state.detail.bundle = {
+    ...bundleRes.data,
+    subject: mergedSubj,
+    episodes: mergedEps,
+    _loading: false,
+  };
   const col = bundleRes.data.collection || {};
   state.detail.form = {
     type: col.type || 3,
@@ -1647,9 +1673,23 @@ function renderDetailSheet() {
     <div class="card-block" style="margin-bottom:0;">
       <div class="card-block-head">
         <h3>📺 点格子${mainEps.length ? `（已更新 ${airedCnt} / ${mainEps.length} 话）` : ""}</h3>
-        <span class="muted">轻触切换看过</span>
+        ${
+          b._error || b.episodes_error
+            ? `<button class="tl-meta-action" style="font-size:12px;" onclick="openDetailSheet(${s.id || state.detail.subjectId})">重试加载 ↻</button>`
+            : `<span class="muted">轻触切换看过</span>`
+        }
       </div>
-      ${mainEps.length ? `<div class="ep-grid">${epsHtml}</div>` : `<div class="muted">${b._loading ? "正在加载分集..." : "暂无分集数据"}</div>`}
+      ${
+        mainEps.length
+          ? `<div class="ep-grid">${epsHtml}</div>`
+          : `<div class="muted">${
+              b._loading
+                ? "正在加载分集..."
+                : b._error || b.episodes_error
+                ? `分集加载超时，请点右上角「重试加载 ↻」`
+                : "暂无分集数据"
+            }</div>`
+      }
     </div>
 
     <div class="card-block" style="margin-bottom:0;">
