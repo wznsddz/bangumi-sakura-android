@@ -793,10 +793,20 @@ class BangumiApiClient(
             "page" to page.coerceAtLeast(1).toString()
         )
         if (year != null && year in 1900..2100) params["year"] = year.toString()
-        if (!tag.isNullOrBlank()) params["tags"] = tag.trim()
+        if (!tag.isNullOrBlank()) {
+            params["tags"] = tag.trim()
+            params["tagsCat"] = "subject"
+        }
         val url = buildUrl("$API_P1_BASE/subjects", params)
-        val raw = withRetry { requestJson("GET", url, auth = false) as JSONObject }
-        val arr = raw.optJSONArray("data") ?: JSONArray()
+        var raw = withRetry { requestJson("GET", url, auth = false) as JSONObject }
+        var arr = raw.optJSONArray("data") ?: JSONArray()
+        // Fallback to wiki meta tag lookup if user-tag query returned empty
+        if (arr.length() == 0 && !tag.isNullOrBlank()) {
+            params["tagsCat"] = "meta"
+            val metaUrl = buildUrl("$API_P1_BASE/subjects", params)
+            raw = withRetry { requestJson("GET", metaUrl, auth = false) as JSONObject }
+            arr = raw.optJSONArray("data") ?: JSONArray()
+        }
         val normalized = JSONArray()
         for (i in 0 until arr.length()) {
             val s = arr.optJSONObject(i) ?: continue
