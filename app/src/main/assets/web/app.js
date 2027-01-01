@@ -10,7 +10,7 @@ const RATING_LABELS = {
   5: "5分 不过不失", 6: "6分 还行", 7: "7分 推荐", 8: "8分 力荐", 9: "9分 神作", 10: "10分 超神作"
 };
 const TAB_TITLES = {
-  collections: "追番", calendar: "每日新番", timeline: "动态", search: "搜索", settings: "我的"
+  collections: "追番", calendar: "每日新番", timeline: "动态", search: "发现", settings: "我的"
 };
 const STICKERS = [0, 79, 140, 62, 90, 54, 80, 85, 88, 104, 122, 141, 76, 60, 128, 47];
 
@@ -66,6 +66,8 @@ const state = {
     hydrateSeq: 0,
     layout: "board",
     weekdayFilter: "all",
+    onlyUnwatched: false,
+    sortBy: "default",
     loading: false,
   },
   calendar: {
@@ -92,7 +94,30 @@ const state = {
     loading: false,
     seq: 0,
   },
-  search: { keyword: "", subjectType: "", offset: 0, total: 0, items: [], loading: false, seq: 0 },
+  search: { keyword: "", subjectType: "", offset: 0, total: 0, items: [], loading: false, seq: 0, active: false },
+  discover: {
+    sort: "trending",
+    subjectType: 2,
+    year: null,
+    tag: "",
+    page: 1,
+    offset: 0,
+    total: 0,
+    items: [],
+    loading: false,
+    loaded: false,
+    seq: 0,
+  },
+  mono: {
+    open: false,
+    kind: "",
+    id: 0,
+    name: "",
+    data: null,
+    loading: false,
+    history: [],
+    seq: 0,
+  },
   detail: {
     open: false,
     subjectId: null,
@@ -104,6 +129,7 @@ const state = {
     infoboxExpanded: false,
     ratingExpanded: false,
     epTapMode: "watch",
+    epSection: "main",
     history: [],
     communityTab: "comments",
     communityData: null,
@@ -125,6 +151,7 @@ const state = {
   sayOpen: false,
   saySubmitting: false,
   lightboxOpen: false,
+  notify: { open: false, items: [], unreadCount: 0, loading: false },
   userSheet: {
     open: false,
     paused: false,
@@ -277,6 +304,9 @@ function findCachedSubjectPreview(sid) {
   }
   const sHit = state.search.items.find((x) => x.id === sid);
   if (sHit) return { subject: sHit, collection: col };
+
+  const dHit = state.discover.items.find((x) => x.id === sid);
+  if (dHit) return { subject: dHit, collection: col };
 
   for (const tl of state.timeline.items || []) {
     const tHit = (tl.subjects || []).find((x) => x.id === sid);
@@ -441,10 +471,12 @@ function toast(msg, kind = "info") {
 }
 
 function applyTheme(theme) {
-  const t = theme === "dark" ? "dark" : "light";
+  const allowed = new Set(["light", "dark", "amoled", "matcha", "sky"]);
+  const t = allowed.has(theme) ? theme : "light";
   document.documentElement.setAttribute("data-theme", t);
   state.settings.theme = t;
-  document.getElementById("btn-theme-toggle").textContent = t === "dark" ? "🌸" : "🌙";
+  const isDark = t === "dark" || t === "amoled";
+  document.getElementById("btn-theme-toggle").textContent = isDark ? "☀️" : "🌙";
   const sel = document.getElementById("select-theme");
   if (sel) sel.value = t;
 }
@@ -524,6 +556,7 @@ function switchTab(tab) {
     }
   } else if (tab === "calendar") loadCalendar();
   else if (tab === "timeline" && !state.timeline.items.length) loadTimeline(true);
+  else if (tab === "search" && !state.search.active && !state.discover.loaded) loadDiscover(true);
   else if (tab === "settings") renderSettings();
 }
 
@@ -534,6 +567,8 @@ window.handleAndroidBack = function () {
   if (state.sayOpen) { closeSaySheet(); return true; }
   if (state.composeOpen) { closeComposeSheet(); return true; }
   if (state.userSheet.open) { closeUserSheet(); return true; }
+  if (state.notify.open) { closeNotifySheet(); return true; }
+  if (state.mono.open) { closeMonoSheet(); return true; }
   if (state.reader.open) { closeReaderSheet(); return true; }
   if (state.detail.open) { closeDetailSheet(); return true; }
   return false;
@@ -711,10 +746,35 @@ function renderCollections() {
     })
     .join("");
 
-  const visible =
+  const unwatchedCountForItem = (it) => {
+    const sid = it.subject_id || (it.subject && it.subject.id);
+    const air = state.collections.airingById[sid];
+    if (!air) return 0;
+    return Math.max(0, (air.aired_count || 0) - Math.max(air.watched_aired || 0, it.ep_status || 0));
+  };
+
+  const totalUnwatchedShows = enriched.filter((x) => unwatchedCountForItem(x.item) > 0).length;
+  const unwBtn = document.getElementById("btn-only-unwatched");
+  if (unwBtn) {
+    unwBtn.classList.toggle("active", state.collections.onlyUnwatched);
+    unwBtn.textContent = totalUnwatchedShows > 0 ? `仅看未看 (${totalUnwatchedShows})` : "仅看未看";
+  }
+
+  let visible =
     state.collections.weekdayFilter === "all"
-      ? enriched
+      ? enriched.slice()
       : enriched.filter((x) => String(x.wd.day) === String(state.collections.weekdayFilter));
+
+  if (state.collections.onlyUnwatched) {
+    visible = visible.filter((x) => unwatchedCountForItem(x.item) > 0);
+  }
+  if (state.collections.sortBy === "unwatched") {
+    visible.sort((a, b) => unwatchedCountForItem(b.item) - unwatchedCountForItem(a.item));
+  } else if (state.collections.sortBy === "rate") {
+    visible.sort((a, b) => (b.item.rate || 0) - (a.item.rate || 0));
+  } else if (state.collections.sortBy === "progress") {
+    visible.sort((a, b) => (b.item.ep_status || 0) - (a.item.ep_status || 0));
+  }
 
   if (!visible.length) {
     container.innerHTML = `<div class="empty-box">该分类下暂无作品</div>`;
@@ -1660,13 +1720,108 @@ function renderTimeline() {
   moreWrap.hidden = !state.timeline.hasMore;
 }
 
-/* ---- Search Tab ---- */
+/* ---- Discover / Rankings & Search Tab ---- */
+function setSearchMode(active) {
+  state.search.active = active;
+  const dp = document.getElementById("discover-panel");
+  const sp = document.getElementById("search-results-panel");
+  const clearBtn = document.getElementById("btn-search-clear");
+  if (dp) dp.hidden = active;
+  if (sp) sp.hidden = !active;
+  if (clearBtn) clearBtn.hidden = !document.getElementById("search-input").value.trim();
+}
+
+async function loadDiscover(reset = true) {
+  const container = document.getElementById("discover-container");
+  const moreWrap = document.getElementById("discover-more-wrap");
+  const yearRow = document.getElementById("discover-year-row");
+  const tagBar = document.getElementById("discover-tag-bar");
+  const d = state.discover;
+  if (yearRow) yearRow.hidden = d.sort === "trending";
+  if (tagBar) {
+    if (d.tag && d.sort !== "trending") {
+      tagBar.hidden = false;
+      tagBar.innerHTML = `<span class="badge-pill soft">标签筛选：#${esc(d.tag)}</span><button class="tl-meta-action" onclick="state.discover.tag=''; loadDiscover(true);">清除标签 ✕</button>`;
+    } else {
+      tagBar.hidden = true;
+    }
+  }
+  if (!reset && d.loading) return;
+  const mySeq = ++d.seq;
+  d.loading = true;
+  if (reset) {
+    d.page = 1;
+    d.offset = 0;
+    d.items = [];
+    moreWrap.hidden = true;
+    container.innerHTML = `<div class="empty-box">正在加载榜单...</div>`;
+  }
+  try {
+    const res =
+      d.sort === "trending"
+        ? await nativeCall("get_trending_subjects", d.subjectType, 20, d.offset)
+        : await nativeCall("browse_subjects", d.subjectType, d.sort, d.page, d.year, d.tag || null);
+    if (d.seq !== mySeq) return;
+    if (!res.ok) {
+      toast(res.error || "加载榜单失败", "error");
+      if (reset) {
+        container.innerHTML = `<div class="empty-box"><div style="margin-bottom:8px;">加载失败：${esc(res.error)}</div><button class="btn-primary btn-sm" onclick="loadDiscover(true)">重试 ↻</button></div>`;
+      }
+      return;
+    }
+    const rows = (res.data && res.data.data) || [];
+    d.total = (res.data && res.data.total) || rows.length;
+    d.items = reset ? rows : d.items.concat(rows);
+    d.offset = d.items.length;
+    d.page += 1;
+    d.loaded = true;
+
+    container.innerHTML = d.items.length
+      ? d.items
+          .map((s, idx) => {
+            const name = s.name_cn || s.name || "";
+            const cover = safeImg((s.images && (s.images.common || s.images.medium || s.images.small)) || "");
+            const score = (s.rating && s.rating.score) || s.score || 0;
+            const rank = (s.rating && s.rating.rank) || 0;
+            const pos = idx + 1;
+            const topCls = pos === 1 ? "top1" : pos === 2 ? "top2" : pos === 3 ? "top3" : "";
+            const metaTags = Array.isArray(s.meta_tags) ? s.meta_tags.slice(0, 4) : [];
+            return `
+              <article class="poster-card" onclick="openDetailSheet(${s.id})">
+                <div class="poster-cover-wrap">
+                  ${cover ? `<img class="poster-cover" src="${esc(cover)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="poster-cover"></div>`}
+                  <span class="rank-badge ${topCls}">${pos}</span>
+                </div>
+                <div class="poster-body">
+                  <div class="poster-title">${esc(name)}</div>
+                  <div class="muted">${rank ? `全站 #${rank}` : SUBJECT_TYPE_LABELS[s.type] || "条目"}${score ? ` · ★ ${Number(score).toFixed(1)}` : ""}${s.trend_count ? ` · 🔥 ${s.trend_count} 讨论` : ""}</div>
+                  ${metaTags.length ? `<div class="btn-row" style="gap:4px;margin-top:2px;">${metaTags.map((t) => `<span class="badge-pill" style="font-size:10.5px;padding:1px 6px;">${esc(t)}</span>`).join("")}</div>` : ""}
+                  <div class="muted" style="margin-top:3px;">${esc((s.summary || "").slice(0, 68))}</div>
+                </div>
+              </article>
+            `;
+          })
+          .join("")
+      : `<div class="empty-box">该筛选条件下暂无条目</div>`;
+    moreWrap.hidden = rows.length < 10 || d.items.length >= d.total;
+  } finally {
+    if (d.seq === mySeq) d.loading = false;
+  }
+}
+
 async function runSearch(reset = true) {
   const kw = document.getElementById("search-input").value.trim();
   const st = document.getElementById("search-type").value;
   const container = document.getElementById("search-container");
   const moreWrap = document.getElementById("search-more-wrap");
-  if (!kw) { toast("请输入关键词", "info"); return; }
+  if (!kw) {
+    setSearchMode(false);
+    if (!state.discover.loaded) loadDiscover(true);
+    return;
+  }
+  setSearchMode(true);
+  const metaEl = document.getElementById("search-result-meta");
+  if (metaEl) metaEl.textContent = `“${kw}” 的搜索结果`;
   if (!reset && state.search.loading) return;
 
   const mySeq = ++state.search.seq;
@@ -1776,18 +1931,30 @@ function formatInfoboxValue(val) {
 
 function searchByTag(tag) {
   state.detail.history = [];
-  state.userSheet.paused = false;
-  closeDetailSheet();
+  state.mono.open = false;
+  hideAnimatedOverlay("mono-backdrop", "mono-sheet");
+  if (state.detail.open) closeDetailSheet();
+  state.discover.sort = "rank";
+  state.discover.tag = tag;
+  state.discover.loaded = true;
+  document.querySelectorAll("#discover-sort-row .chip").forEach((b) => {
+    b.classList.toggle("active", b.dataset.dsort === "rank");
+  });
   switchTab("search");
-  const inp = document.getElementById("search-input");
-  if (inp) inp.value = tag;
-  runSearch(true);
+  setSearchMode(false);
+  loadDiscover(true);
 }
 
 async function openDetailSheet(sid, pushHistory = true) {
   const fromUser = state.userSheet.open;
+  const fromMono = state.mono.open;
   if (pushHistory && state.detail.open && state.detail.subjectId && state.detail.subjectId !== sid) {
     state.detail.history.push(state.detail.subjectId);
+  }
+  if (fromMono) {
+    if (pushHistory) state.detail.history.push("__MONO__");
+    state.mono.open = false;
+    hideAnimatedOverlay("mono-backdrop", "mono-sheet");
   }
   if (fromUser) {
     if (pushHistory) state.detail.history.push("__USER__");
@@ -1804,6 +1971,7 @@ async function openDetailSheet(sid, pushHistory = true) {
   state.detail.tagsExpanded = false;
   state.detail.infoboxExpanded = false;
   state.detail.ratingExpanded = false;
+  state.detail.epSection = "main";
 
   haptic("tap");
   showAnimatedOverlay("detail-backdrop", "detail-sheet");
@@ -1914,7 +2082,7 @@ async function openDetailSheet(sid, pushHistory = true) {
 function closeDetailSheet() {
   if (state.detail.history.length > 0) {
     const prev = state.detail.history.pop();
-    if (prev === "__USER__") {
+    if (prev === "__USER__" || prev === "__MONO__") {
       if (state.detail.history.length > 0 && typeof state.detail.history[state.detail.history.length - 1] === "number") {
         const underlyingSid = state.detail.history.pop();
         openDetailSheet(underlyingSid, false);
@@ -1922,8 +2090,13 @@ function closeDetailSheet() {
         state.detail.open = false;
         hideAnimatedOverlay("detail-backdrop", "detail-sheet");
       }
-      state.userSheet.open = true;
-      showAnimatedOverlay("user-backdrop", "user-sheet");
+      if (prev === "__USER__") {
+        state.userSheet.open = true;
+        showAnimatedOverlay("user-backdrop", "user-sheet");
+      } else {
+        state.mono.open = true;
+        showAnimatedOverlay("mono-backdrop", "mono-sheet");
+      }
       return;
     }
     openDetailSheet(prev, false);
@@ -1961,7 +2134,7 @@ function renderDetailExtras() {
             const isMain = role.includes("主角");
             const cv = ((c.actors || [])[0] && (c.actors[0].name || "")) || "";
             return `
-              <div class="char-card" onclick="openWeb('/character/${c.id}', '${escJs(c.name || "角色")}')">
+              <div class="char-card" onclick="openMonoSheet('character', ${c.id}, '${escJs(c.name || "角色")}')">
                 ${img ? `<img class="char-img" src="${esc(img)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="char-img"></div>`}
                 <div class="char-name">${esc(c.name || "")}</div>
                 ${role ? `<span class="char-role ${isMain ? "main" : ""}">${esc(role)}</span>` : ""}
@@ -2015,7 +2188,10 @@ function renderDetailSheet() {
   const rating = s.rating || {};
   const rStats = computeRatingStats(rating);
   const mainEps = eps.filter((x) => ((x.episode || {}).type || 0) === 0);
+  const spEps = eps.filter((x) => ((x.episode || {}).type || 0) !== 0);
+  const activeEpList = state.detail.epSection === "sp" && spEps.length ? spEps : mainEps;
   const airedCnt = mainEps.filter((x) => epAiringState(x.episode) === "aired").length;
+  const epTypeTag = (t) => (t === 1 ? "SP" : t === 2 ? "OP" : t === 3 ? "ED" : t === 4 ? "PV" : "番外");
 
   const rawSummary = (s.summary || "").trim();
   const isLongSummary = rawSummary.length > 130;
@@ -2111,15 +2287,17 @@ function renderDetailSheet() {
     : "";
 
   const isDiscussMode = state.detail.epTapMode === "discuss";
-  const epsHtml = mainEps
+  const epsHtml = activeEpList
     .map((entry) => {
       const ep = entry.episode || {};
       const st = entry.type || 0;
       const cls = st === 0 && epAiringState(ep) === "aired" ? "aired-unwatched" : "";
+      const isSp = (ep.type || 0) !== 0;
+      const lbl = isSp ? `${epTypeTag(ep.type)}${ep.sort ?? ""}` : padSort(ep.sort);
       const clickJs = isDiscussMode
-        ? `openReaderSheet('episode', ${ep.id}, '单集吐槽 ep.${escJs(ep.sort)}')`
+        ? `openReaderSheet('episode', ${ep.id}, '单集吐槽 ${escJs(lbl)}')`
         : `detailToggleEp(${ep.id}, ${st === 2 ? 0 : 2})`;
-      return `<button class="ep-cell status-${st} ${cls}" onclick="${clickJs}">${esc(padSort(ep.sort))}</button>`;
+      return `<button class="ep-cell status-${st} ${cls}" ${isSp ? 'style="min-width:46px;padding:0 6px;font-size:11.5px;"' : ""} onclick="${clickJs}">${esc(lbl)}</button>`;
     })
     .join("");
 
@@ -2177,7 +2355,15 @@ function renderDetailSheet() {
         }
       </div>
       ${
-        mainEps.length
+        spEps.length
+          ? `<div class="chip-scroll-row compact" style="margin-bottom:8px;">
+              <button class="chip-tab ${state.detail.epSection !== "sp" ? "active" : ""}" onclick="state.detail.epSection='main'; renderDetailSheet();">正片 (${mainEps.length})</button>
+              <button class="chip-tab ${state.detail.epSection === "sp" ? "active" : ""}" onclick="state.detail.epSection='sp'; renderDetailSheet();">SP / 特别篇 (${spEps.length})</button>
+            </div>`
+          : ""
+      }
+      ${
+        activeEpList.length
           ? `<div class="ep-grid">${epsHtml}</div>`
           : `<div class="muted">${
               b._loading
@@ -2284,6 +2470,7 @@ async function submitDetailReview() {
   if (!res.ok) { toast(res.error || "保存失败", "error"); return; }
   toast("评价已同步到 Bangumi 🌸", "success");
   loadCollections(true);
+  setTimeout(checkUnreadNotifications, 1200);
 }
 
 async function loadDetailCommunity(tab) {
@@ -2669,6 +2856,288 @@ function renderSettings() {
   document.getElementById("select-theme").value = s.theme || "light";
   document.getElementById("select-layout").value = s.default_collection_layout || "board";
   renderWebLoginBadge();
+  renderMyStats();
+}
+
+function renderMyStats() {
+  const card = document.getElementById("my-stats-card");
+  const body = document.getElementById("my-stats-body");
+  const sub = document.getElementById("my-stats-sub");
+  if (!card || !body) return;
+  const items = state.collections.items || [];
+  if (!state.settings.has_token || !items.length) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const rated = items.filter((x) => Number(x.rate || 0) > 0);
+  const avg = rated.length ? (rated.reduce((acc, x) => acc + Number(x.rate), 0) / rated.length).toFixed(1) : "—";
+  const totalEps = items.reduce((acc, x) => acc + Number(x.ep_status || 0), 0);
+  const myTags = getMyFrequentTags().slice(0, 8);
+  if (sub) sub.textContent = `${STATUS_LABELS[state.collections.status] || "当前"} · 共 ${state.collections.total || items.length} 部`;
+
+  const dist = Array.from({ length: 10 }, (_, i) => ({ score: 10 - i, count: 0 }));
+  rated.forEach((x) => {
+    const idx = 10 - Math.min(10, Math.max(1, Number(x.rate)));
+    if (dist[idx]) dist[idx].count++;
+  });
+  const maxC = Math.max(1, ...dist.map((d) => d.count));
+
+  body.innerHTML = `
+    <div class="stats-grid">
+      <div class="stat-tile"><div class="stat-num">${state.collections.total || items.length}</div><div class="stat-lbl">${STATUS_LABELS[state.collections.status] || "作品"}</div></div>
+      <div class="stat-tile"><div class="stat-num">${totalEps}</div><div class="stat-lbl">已看话数</div></div>
+      <div class="stat-tile"><div class="stat-num">${rated.length}</div><div class="stat-lbl">已评分</div></div>
+      <div class="stat-tile"><div class="stat-num">${avg}</div><div class="stat-lbl">平均打分</div></div>
+    </div>
+    ${
+      rated.length
+        ? `<div class="rating-dist" style="margin-top:4px;padding-top:8px;">
+            ${dist
+              .filter((d) => d.count > 0)
+              .map(
+                (d) => `<div class="rdist-row"><span class="rdist-label">${d.score}分</span><div class="rdist-track"><div class="rdist-fill" style="width:${Math.round((d.count / maxC) * 100)}%"></div></div><span class="rdist-cnt">${d.count}部</span></div>`
+              )
+              .join("")}
+          </div>`
+        : ""
+    }
+    ${
+      myTags.length
+        ? `<div style="margin-top:10px;"><div class="muted" style="margin-bottom:5px;">我的常用标签（轻触按标签逛榜）</div><div class="subject-tag-cloud">${myTags.map((t) => `<button class="subject-tag-pill" onclick="searchByTag('${escJs(t)}')">${esc(t)}</button>`).join("")}</div></div>`
+        : ""
+    }
+  `;
+}
+
+/* ---- Native Notifications Center ---- */
+const NOTIFY_TYPE_INFO = {
+  1: { label: "在小组话题中回复了你", kind: "group_topic" },
+  2: { label: "在小组话题中提到了你", kind: "group_topic" },
+  3: { label: "在条目讨论中回复了你", kind: "subject_topic" },
+  4: { label: "在单集吐槽中回复了你", kind: "episode" },
+  5: { label: "在单集吐槽中提到了你", kind: "episode" },
+  7: { label: "在日志中回复了你", kind: "blog" },
+  8: { label: "在日志中提到了你", kind: "blog" },
+  12: { label: "在小组话题回复了你", kind: "group_topic" },
+  13: { label: "在小组话题中 @ 了你", kind: "group_topic" },
+  14: { label: "在条目讨论回复了你", kind: "subject_topic" },
+  15: { label: "在条目讨论中 @ 了你", kind: "subject_topic" },
+  17: { label: "回复了你的单集吐槽", kind: "episode" },
+  18: { label: "在单集吐槽中 @ 了你", kind: "episode" },
+  19: { label: "回复了你的日志", kind: "blog" },
+  20: { label: "在日志评论中 @ 了你", kind: "blog" },
+  21: { label: "请求加你为好友", kind: "user" },
+  22: { label: "通过了你的好友请求", kind: "user" },
+  23: { label: "回复了你的时间线吐槽", kind: "timeline" },
+  24: { label: "在时间线中 @ 了你", kind: "timeline" },
+};
+
+function updateNotifyDot() {
+  const dot = document.getElementById("notify-dot");
+  if (dot) dot.hidden = !(state.notify.unreadCount > 0);
+}
+
+async function checkUnreadNotifications() {
+  if (!state.settings.has_token && !state.settings.next_logged_in) return;
+  try {
+    const res = await nativeCall("get_notifications", 25, false);
+    if (res.ok && res.data) {
+      const items = res.data.data || [];
+      state.notify.items = items;
+      state.notify.unreadCount = items.filter((x) => x.unread).length;
+      updateNotifyDot();
+    }
+  } catch {}
+}
+
+async function openNotifySheet() {
+  haptic("tap");
+  state.notify.open = true;
+  showAnimatedOverlay("notify-backdrop", "notify-sheet");
+  const body = document.getElementById("notify-body");
+  if (!state.settings.has_token && !state.settings.next_logged_in) {
+    body.innerHTML = `<div class="empty-box"><p>查看站内通知需要先配置 Access Token 或登录内置浏览器。</p><button class="btn-primary" onclick="closeNotifySheet(); switchTab('settings');">去设置</button></div>`;
+    return;
+  }
+  if (!state.notify.items.length) {
+    body.innerHTML = `<div class="empty-box">正在加载站内通知...</div>`;
+  } else {
+    renderNotifySheet();
+  }
+  state.notify.loading = true;
+  const res = await nativeCall("get_notifications", 30, false);
+  state.notify.loading = false;
+  if (!state.notify.open) return;
+  if (!res.ok) {
+    body.innerHTML = `<div class="empty-box"><div style="margin-bottom:8px;">${esc(res.error || "加载通知失败")}</div><button class="btn-soft btn-sm" onclick="openWeb('/notify', '站内通知')">在内置网页查看 ↗</button></div>`;
+    return;
+  }
+  state.notify.items = (res.data && res.data.data) || [];
+  state.notify.unreadCount = state.notify.items.filter((x) => x.unread).length;
+  updateNotifyDot();
+  renderNotifySheet();
+}
+
+function closeNotifySheet() {
+  state.notify.open = false;
+  hideAnimatedOverlay("notify-backdrop", "notify-sheet");
+}
+
+function onNotifyItemClick(idx) {
+  const n = state.notify.items[idx];
+  if (!n) return;
+  const meta = NOTIFY_TYPE_INFO[n.type] || { label: "有新互动", kind: "web" };
+  if (n.unread) {
+    n.unread = false;
+    state.notify.unreadCount = Math.max(0, state.notify.unreadCount - 1);
+    updateNotifyDot();
+    nativeCall("clear_notifications", [n.id]);
+    renderNotifySheet();
+  }
+  if (meta.kind === "episode" && n.mainID) {
+    closeNotifySheet();
+    openReaderSheet("episode", n.mainID, n.title || "单集吐槽");
+  } else if (meta.kind === "blog" && n.mainID) {
+    closeNotifySheet();
+    openReaderSheet("blog", n.mainID, n.title || "日志");
+  } else if (meta.kind === "subject_topic" && n.mainID) {
+    closeNotifySheet();
+    openReaderSheet("subject_topic", n.mainID, n.title || "条目讨论");
+  } else if (meta.kind === "group_topic" && n.mainID) {
+    closeNotifySheet();
+    openReaderSheet("group_topic", n.mainID, n.title || "小组话题");
+  } else if (meta.kind === "user" && n.sender && n.sender.username) {
+    const s = n.sender;
+    const av = safeImg((s.avatar && (s.avatar.small || s.avatar.medium)) || "");
+    openUserSheet(s.username, s.nickname || s.username, av);
+  } else {
+    openWeb("/notify", "站内通知");
+  }
+}
+
+async function clearAllNotifications() {
+  haptic("confirm");
+  const res = await nativeCall("clear_notifications", null);
+  if (!res.ok) { toast(res.error || "操作失败", "error"); return; }
+  state.notify.items.forEach((x) => { x.unread = false; });
+  state.notify.unreadCount = 0;
+  updateNotifyDot();
+  renderNotifySheet();
+  toast("已全部标记为已读 🌸", "success");
+}
+
+function renderNotifySheet() {
+  const body = document.getElementById("notify-body");
+  if (!body) return;
+  const items = state.notify.items || [];
+  if (!items.length) {
+    body.innerHTML = `<div class="empty-box">暂无站内通知 🌸</div>`;
+    return;
+  }
+  body.innerHTML = items
+    .map((n, idx) => {
+      const s = n.sender || {};
+      const uname = String(s.username || s.id || "").trim();
+      const nick = s.nickname || s.username || "班友";
+      const av = safeImg((s.avatar && (s.avatar.small || s.avatar.medium)) || "");
+      const meta = NOTIFY_TYPE_INFO[n.type] || { label: "与你有新互动" };
+      const uTap = uname ? `onclick="event.stopPropagation(); openUserSheet('${escJs(uname)}', '${escJs(nick)}', '${escJs(av)}')"` : "";
+      return `
+        <article class="notify-card ${n.unread ? "unread" : ""}" onclick="onNotifyItemClick(${idx})">
+          ${av ? `<img class="tl-avatar ${uname ? "user-tap" : ""}" src="${esc(av)}" referrerpolicy="no-referrer" alt="" ${uTap} />` : `<div class="tl-avatar ${uname ? "user-tap" : ""}" ${uTap}></div>`}
+          <div class="tl-body-col">
+            <div class="tl-head-line" style="margin-bottom:3px;">
+              <span class="tl-user-link ${uname ? "user-tap" : ""}" ${uTap}>${esc(nick)}</span>
+              <span> ${esc(meta.label)}</span>
+              ${n.unread ? `<span class="badge-pill alert" style="margin-left:4px;">未读</span>` : ""}
+            </div>
+            ${n.title ? `<div style="font-weight:600;font-size:13px;color:var(--text-primary);margin-bottom:3px;">${esc(n.title)}</div>` : ""}
+            <div class="muted">${formatTime(n.createdAt)}</div>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+/* ---- Pull-to-Refresh ---- */
+async function refreshCurrentTab() {
+  if (state.activeTab === "collections") {
+    await nativeCall("clear_airing_cache");
+    state.collections.airingById = {};
+    state.collections.airingFailed = {};
+    await loadCollections(true);
+  } else if (state.activeTab === "calendar") {
+    await loadCalendar(true);
+  } else if (state.activeTab === "timeline") {
+    await loadTimeline(true);
+  } else if (state.activeTab === "search") {
+    if (state.search.active) await runSearch(true);
+    else await loadDiscover(true);
+  } else if (state.activeTab === "settings") {
+    await refreshWebLoginStatus();
+    renderSettings();
+  }
+}
+
+function bindPullToRefresh() {
+  const scroller = document.getElementById("main-scroll");
+  const ind = document.getElementById("ptr-indicator");
+  if (!scroller || !ind) return;
+  let startY = 0;
+  let pulling = false;
+  let ready = false;
+  let busy = false;
+
+  scroller.addEventListener("touchstart", (e) => {
+    if (busy || e.touches.length !== 1 || scroller.scrollTop > 2) return;
+    startY = e.touches[0].clientY;
+    pulling = true;
+    ready = false;
+  }, { passive: true });
+
+  scroller.addEventListener("touchmove", (e) => {
+    if (!pulling || busy) return;
+    const dy = e.touches[0].clientY - startY;
+    if (dy <= 6 || scroller.scrollTop > 2) {
+      ind.classList.remove("pulling");
+      ind.style.height = "";
+      ready = false;
+      return;
+    }
+    const h = Math.min(62, Math.round(dy * 0.45));
+    ind.classList.add("pulling");
+    ind.style.height = `${h}px`;
+    const nextReady = h >= 46;
+    if (nextReady && !ready) haptic("tick");
+    ready = nextReady;
+    ind.textContent = ready ? "✨ 松手立即刷新" : "🌸 下拉刷新";
+  }, { passive: true });
+
+  const finishPull = async () => {
+    if (!pulling) return;
+    pulling = false;
+    ind.classList.remove("pulling");
+    if (ready && !busy) {
+      busy = true;
+      ind.classList.add("refreshing");
+      ind.style.height = "";
+      ind.textContent = "↻ 正在刷新...";
+      try {
+        await refreshCurrentTab();
+      } finally {
+        ind.classList.remove("refreshing");
+        ind.textContent = "🌸 下拉刷新";
+        busy = false;
+      }
+    } else {
+      ind.style.height = "";
+    }
+    ready = false;
+  };
+  scroller.addEventListener("touchend", finishPull, { passive: true });
+  scroller.addEventListener("touchcancel", finishPull, { passive: true });
 }
 
 function renderWebLoginBadge() {
@@ -2702,6 +3171,7 @@ async function refreshWebLoginStatus() {
     state.settings.next_logged_in = Boolean(res.data.next_logged_in);
     state.settings.classic_logged_in = Boolean(res.data.classic_logged_in);
     renderWebLoginBadge();
+    checkUnreadNotifications();
   }
 }
 window.refreshWebLoginStatus = refreshWebLoginStatus;
@@ -2765,6 +3235,190 @@ async function submitTimelineSay() {
   }
 }
 
+/* ---- Native Character / Person (CV/Staff) Full Sheet ---- */
+async function openMonoSheet(kind, id, name = "", pushHistory = true) {
+  const numId = Number(id);
+  if (!numId) return;
+  if (pushHistory && state.mono.open && (state.mono.kind !== kind || state.mono.id !== numId)) {
+    state.mono.history.push({ kind: state.mono.kind, id: state.mono.id, name: state.mono.name });
+  }
+  const seq = ++state.mono.seq;
+  state.mono.open = true;
+  state.mono.kind = kind;
+  state.mono.id = numId;
+  state.mono.name = name || (kind === "character" ? "角色详情" : "人物 / CV 详情");
+  state.mono.data = null;
+  state.mono.loading = true;
+
+  haptic("tap");
+  document.getElementById("mono-title").textContent = state.mono.name;
+  document.getElementById("mono-body").innerHTML = `<div class="empty-box">正在加载${kind === "character" ? "角色" : "人物"}信息...</div>`;
+  showAnimatedOverlay("mono-backdrop", "mono-sheet");
+  const scrollEl = document.getElementById("mono-body");
+  if (scrollEl) scrollEl.scrollTop = 0;
+
+  const method = kind === "character" ? "get_character_bundle" : "get_person_bundle";
+  const res = await nativeCall(method, numId);
+  if (!state.mono.open || state.mono.seq !== seq) return;
+  state.mono.loading = false;
+  if (!res.ok) {
+    document.getElementById("mono-body").innerHTML = `
+      <div class="empty-box">
+        <div style="margin-bottom:10px;">加载失败：${esc(res.error || "网络超时")}</div>
+        <button class="btn-primary btn-sm" onclick="openMonoSheet('${escJs(kind)}', ${numId}, '${escJs(state.mono.name)}', false)">重试 ↻</button>
+      </div>
+    `;
+    return;
+  }
+  state.mono.data = res.data;
+  renderMonoSheet();
+}
+
+function closeMonoSheet() {
+  if (state.mono.history.length > 0) {
+    const prev = state.mono.history.pop();
+    openMonoSheet(prev.kind, prev.id, prev.name, false);
+    return;
+  }
+  state.mono.open = false;
+  hideAnimatedOverlay("mono-backdrop", "mono-sheet");
+}
+
+function renderMonoSheet() {
+  const m = state.mono;
+  const body = document.getElementById("mono-body");
+  if (!body || !m.data) return;
+  const info = m.data.info || {};
+  const name = info.name || m.name;
+  document.getElementById("mono-title").textContent = name;
+
+  const img = safeImg((info.images && (info.images.large || info.images.medium || info.images.grid || info.images.small)) || "");
+  const thumb = safeImg((info.images && (info.images.medium || info.images.grid || info.images.small)) || "");
+  const summary = (info.summary || "").trim();
+  const careers = Array.isArray(info.career) ? info.career : [];
+  const careerMap = { seiyu: "声优", artist: "音乐人", illustrator: "插画", mangaka: "漫画家", producer: "制作/监督", writer: "脚本/作家", actor: "演员" };
+
+  const infoboxItems = (Array.isArray(info.infobox) ? info.infobox : [])
+    .map((entry) => ({ key: entry && entry.key, val: formatInfoboxValue(entry && entry.value) }))
+    .filter((x) => x.key && x.val);
+
+  const heroHtml = `
+    <div class="mono-hero">
+      ${thumb ? `<img class="mono-portrait" src="${esc(thumb)}" referrerpolicy="no-referrer" alt="" onclick="openLightbox('${escJs(img || thumb)}')" />` : `<div class="mono-portrait"></div>`}
+      <div class="poster-body">
+        <div class="poster-title" style="font-size:16px;">${esc(name)}</div>
+        <div class="btn-row" style="margin-top:4px;gap:5px;">
+          <span class="badge-pill soft">${m.kind === "character" ? "角色" : "现实人物"}</span>
+          ${careers.map((c) => `<span class="badge-pill">${esc(careerMap[c] || c)}</span>`).join("")}
+          ${info.gender ? `<span class="badge-pill">${info.gender === "male" ? "男" : info.gender === "female" ? "女" : esc(info.gender)}</span>` : ""}
+          ${info.birth_mon && info.birth_day ? `<span class="muted">🎂 ${info.birth_mon}月${info.birth_day}日</span>` : ""}
+        </div>
+        ${summary ? `<div class="summary-text" style="margin-top:6px;">${esc(summary.slice(0, 320))}${summary.length > 320 ? "..." : ""}</div>` : ""}
+      </div>
+    </div>
+  `;
+
+  let linkedStripHtml = "";
+  if (m.kind === "character") {
+    const persons = Array.isArray(m.data.persons) ? m.data.persons : [];
+    // Deduplicate CVs by person id
+    const seen = new Set();
+    const uniqueCv = persons.filter((p) => {
+      if (!p || !p.id || seen.has(p.id)) return false;
+      seen.add(p.id);
+      return true;
+    });
+    if (uniqueCv.length) {
+      linkedStripHtml = `
+        <div class="card-block" style="margin-bottom:0;">
+          <div class="card-block-head"><h3>🎙️ 配音声优 (CV)</h3><span class="muted">${uniqueCv.length} 位</span></div>
+          <div class="hscroll-strip">
+            ${uniqueCv
+              .slice(0, 16)
+              .map((p) => {
+                const pimg = safeImg((p.images && (p.images.medium || p.images.grid || p.images.small)) || "");
+                return `
+                  <div class="char-card" onclick="openMonoSheet('person', ${p.id}, '${escJs(p.name || "")}', true)">
+                    ${pimg ? `<img class="char-img" src="${esc(pimg)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="char-img"></div>`}
+                    <div class="char-name">${esc(p.name || "")}</div>
+                    ${p.subject_name_cn || p.subject_name ? `<div class="char-cv">${esc(p.subject_name_cn || p.subject_name)}</div>` : ""}
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `;
+    }
+  } else {
+    const chars = Array.isArray(m.data.characters) ? m.data.characters : [];
+    if (chars.length) {
+      linkedStripHtml = `
+        <div class="card-block" style="margin-bottom:0;">
+          <div class="card-block-head"><h3>🎭 代表配音角色</h3><span class="muted">共 ${chars.length} 个</span></div>
+          <div class="hscroll-strip">
+            ${chars
+              .slice(0, 24)
+              .map((c) => {
+                const cimg = safeImg((c.images && (c.images.medium || c.images.grid || c.images.small)) || "");
+                return `
+                  <div class="char-card" onclick="openMonoSheet('character', ${c.id}, '${escJs(c.name || "")}', true)">
+                    ${cimg ? `<img class="char-img" src="${esc(cimg)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="char-img"></div>`}
+                    <div class="char-name">${esc(c.name || "")}</div>
+                    ${c.staff ? `<span class="char-role ${c.staff.includes("主角") ? "main" : ""}">${esc(c.staff)}</span>` : ""}
+                    ${c.subject_name_cn || c.subject_name ? `<div class="char-cv">${esc(c.subject_name_cn || c.subject_name)}</div>` : ""}
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  const subjects = Array.isArray(m.data.subjects) ? m.data.subjects : [];
+  const subjHtml = subjects.length
+    ? `
+      <div class="card-block" style="margin-bottom:0;">
+        <div class="card-block-head"><h3>🎬 ${m.kind === "character" ? "出演作品" : "参与作品"}</h3><span class="muted">共 ${subjects.length} 部</span></div>
+        <div class="hscroll-strip">
+          ${subjects
+            .slice(0, 24)
+            .map((s) => {
+              const simg = safeImg(s.image || "");
+              const sname = s.name_cn || s.name || `#${s.id}`;
+              return `
+                <div class="rel-card" onclick="openDetailSheet(${s.id}, true)">
+                  <div class="rel-type">${esc(s.staff || SUBJECT_TYPE_LABELS[s.type] || "作品")}</div>
+                  ${simg ? `<img class="rel-cover" src="${esc(simg)}" referrerpolicy="no-referrer" alt="" loading="lazy" />` : `<div class="rel-cover"></div>`}
+                  <div class="rel-name">${esc(sname)}</div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  const infoHtml = infoboxItems.length
+    ? `
+      <div class="card-block" style="margin-bottom:0;">
+        <div class="card-block-head"><h3>📋 详细资料</h3></div>
+        <div class="infobox-list">
+          ${infoboxItems
+            .slice(0, 14)
+            .map((row) => `<div class="infobox-row"><span class="infobox-key">${esc(row.key)}</span><span class="infobox-val">${esc(row.val)}</span></div>`)
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  body.innerHTML = heroHtml + linkedStripHtml + subjHtml + infoHtml;
+}
+
 /* ---- Native Community Reader Full Sheet (Episode / Blog / Subject Topic / Group Topic) ---- */
 function readerWebPath(kind, id) {
   if (kind === "episode") return `/ep/${id}`;
@@ -2777,6 +3431,13 @@ function readerWebPath(kind, id) {
 async function openReaderSheet(kind, id, title = "") {
   const numId = Number(id);
   if (!numId) return;
+  if (state.userSheet.open) {
+    state.reader.returnToUser = true;
+    state.userSheet.open = false;
+    hideAnimatedOverlay("user-backdrop", "user-sheet");
+  } else {
+    state.reader.returnToUser = false;
+  }
   const seq = ++state.reader.seq;
   state.reader.open = true;
   state.reader.kind = kind;
@@ -2833,6 +3494,11 @@ function closeReaderSheet() {
   state.reader.open = false;
   state.reader.replyTo = null;
   hideAnimatedOverlay("reader-backdrop", "reader-sheet");
+  if (state.reader.returnToUser) {
+    state.reader.returnToUser = false;
+    state.userSheet.open = true;
+    showAnimatedOverlay("user-backdrop", "user-sheet");
+  }
 }
 
 function setReaderReplyTo(commentId, nickname) {
@@ -3071,12 +3737,38 @@ function bindEvents() {
   bindSheetSwipeToClose("say-sheet", closeSaySheet);
   bindSheetSwipeToClose("ep-sheet", closeEpSheet);
   bindSheetSwipeToClose("edit-sheet", closeQuickEditSheet);
+  bindPullToRefresh();
+
+  document.getElementById("btn-notify").addEventListener("click", openNotifySheet);
+  document.getElementById("btn-notify-close").addEventListener("click", closeNotifySheet);
+  document.getElementById("notify-backdrop").addEventListener("click", closeNotifySheet);
+  document.getElementById("btn-notify-clear").addEventListener("click", clearAllNotifications);
+  document.getElementById("btn-notify-web").addEventListener("click", () => openWeb("/notify", "站内通知"));
+
+  document.getElementById("btn-only-unwatched").addEventListener("click", () => {
+    haptic("tick");
+    state.collections.onlyUnwatched = !state.collections.onlyUnwatched;
+    renderCollections();
+  });
+  document.getElementById("select-col-sort").addEventListener("change", (e) => {
+    haptic("tick");
+    state.collections.sortBy = e.target.value;
+    renderCollections();
+  });
 
   document.querySelectorAll(".bnav-item").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 
   document.getElementById("btn-theme-toggle").addEventListener("click", async () => {
     haptic("tick");
-    const next = state.settings.theme === "dark" ? "light" : "dark";
+    const cur = state.settings.theme || "light";
+    const next = cur === "dark" || cur === "amoled" ? "light" : "dark";
+    applyTheme(next);
+    await nativeCall("set_theme", next);
+  });
+
+  document.getElementById("select-theme").addEventListener("change", async (e) => {
+    haptic("tick");
+    const next = e.target.value;
     applyTheme(next);
     await nativeCall("set_theme", next);
   });
@@ -3087,18 +3779,7 @@ function bindEvents() {
     btn.classList.remove("spinning");
     void btn.offsetWidth;
     btn.classList.add("spinning");
-    if (state.activeTab === "collections") {
-      await nativeCall("clear_airing_cache");
-      state.collections.airingById = {};
-      state.collections.airingFailed = {};
-      loadCollections(true);
-    } else if (state.activeTab === "calendar") {
-      loadCalendar(true);
-    } else if (state.activeTab === "timeline") {
-      loadTimeline(true);
-    } else if (state.activeTab === "search") {
-      runSearch(true);
-    }
+    await refreshCurrentTab();
   });
 
   document.getElementById("btn-quick-compose").addEventListener("click", () => {
@@ -3118,6 +3799,15 @@ function bindEvents() {
   document.getElementById("say-textarea").addEventListener("input", (e) => {
     const cnt = document.getElementById("say-counter");
     if (cnt) cnt.textContent = `${e.target.value.length} / 380`;
+  });
+
+  document.getElementById("btn-mono-close").addEventListener("click", closeMonoSheet);
+  document.getElementById("mono-backdrop").addEventListener("click", closeMonoSheet);
+  document.getElementById("btn-mono-web").addEventListener("click", () => {
+    if (state.mono.id) {
+      const p = state.mono.kind === "character" ? `/character/${state.mono.id}` : `/person/${state.mono.id}`;
+      openWeb(p, state.mono.name || "详情");
+    }
   });
 
   document.getElementById("btn-reader-close").addEventListener("click", closeReaderSheet);
@@ -3210,10 +3900,55 @@ function bindEvents() {
 
   document.getElementById("btn-search-go").addEventListener("click", () => runSearch(true));
   document.getElementById("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(true); });
+  document.getElementById("search-input").addEventListener("input", (e) => {
+    const val = e.target.value.trim();
+    const cb = document.getElementById("btn-search-clear");
+    if (cb) cb.hidden = !val;
+    if (!val && state.search.active) setSearchMode(false);
+  });
+  document.getElementById("btn-search-clear").addEventListener("click", () => {
+    document.getElementById("search-input").value = "";
+    setSearchMode(false);
+    if (!state.discover.loaded) loadDiscover(true);
+  });
+  document.getElementById("btn-back-discover").addEventListener("click", () => {
+    document.getElementById("search-input").value = "";
+    setSearchMode(false);
+    if (!state.discover.loaded) loadDiscover(true);
+  });
   document.getElementById("search-type").addEventListener("change", () => {
     if (document.getElementById("search-input").value.trim()) runSearch(true);
   });
   document.getElementById("btn-search-more").addEventListener("click", () => runSearch(false));
+
+  document.querySelectorAll("#discover-sort-row .chip").forEach((b) => {
+    b.addEventListener("click", () => {
+      haptic("tick");
+      document.querySelectorAll("#discover-sort-row .chip").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.discover.sort = b.dataset.dsort;
+      loadDiscover(true);
+    });
+  });
+  document.querySelectorAll("#discover-type-row .chip-tab").forEach((b) => {
+    b.addEventListener("click", () => {
+      haptic("tick");
+      document.querySelectorAll("#discover-type-row .chip-tab").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.discover.subjectType = Number(b.dataset.dtype);
+      loadDiscover(true);
+    });
+  });
+  document.querySelectorAll("#discover-year-row .wd-pill").forEach((b) => {
+    b.addEventListener("click", () => {
+      haptic("tick");
+      document.querySelectorAll("#discover-year-row .wd-pill").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.discover.year = b.dataset.dyear ? Number(b.dataset.dyear) : null;
+      loadDiscover(true);
+    });
+  });
+  document.getElementById("btn-discover-more").addEventListener("click", () => loadDiscover(false));
 
   // Settings
   document.getElementById("btn-get-token").addEventListener("click", () => openWeb("https://next.bgm.tv/demo/access-token", "申请 Access Token"));
@@ -3311,6 +4046,7 @@ async function boot() {
     renderSettings();
   }
   loadCollections(true);
+  setTimeout(checkUnreadNotifications, 1200);
 }
 
 if (window.AndroidBridge || (window.pywebview && window.pywebview.api)) {

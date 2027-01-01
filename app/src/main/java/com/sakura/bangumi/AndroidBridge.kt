@@ -26,6 +26,7 @@ class AndroidBridge(
     private val bundleCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
     private val extrasCache = ConcurrentHashMap<Int, Pair<Long, JSONObject>>()
     private val userCache = ConcurrentHashMap<String, Pair<Long, JSONObject>>()
+    private val monoCache = ConcurrentHashMap<String, Pair<Long, JSONObject>>()
 
     @JavascriptInterface
     fun haptic(kind: String) {
@@ -225,6 +226,7 @@ class AndroidBridge(
                 bundleCache.clear()
                 extrasCache.clear()
                 userCache.clear()
+                monoCache.clear()
                 JSONObject().put("cleared", true)
             }
 
@@ -280,13 +282,71 @@ class AndroidBridge(
                 api.getGroupTopic(topicId)
             }
 
+            "get_trending_subjects" -> {
+                val stype = optNullableInt(args, 0) ?: 2
+                val limit = optNullableInt(args, 1) ?: 20
+                val offset = optNullableInt(args, 2) ?: 0
+                api.getTrendingSubjects(stype, limit, offset)
+            }
+
+            "browse_subjects" -> {
+                val stype = optNullableInt(args, 0) ?: 2
+                val sort = optNullableString(args, 1) ?: "rank"
+                val page = optNullableInt(args, 2) ?: 1
+                val year = optNullableInt(args, 3)
+                val tag = optNullableString(args, 4)
+                api.browseSubjects(stype, sort, page, year, tag)
+            }
+
+            "get_character_bundle" -> {
+                val cid = optNullableInt(args, 0) ?: throw BangumiApiException("缺少角色 ID", 400)
+                val key = "c:$cid"
+                val now = System.currentTimeMillis()
+                val cached = monoCache[key]
+                if (cached != null && (now - cached.first < 600_000L)) {
+                    cached.second
+                } else {
+                    val res = api.getCharacterBundle(cid)
+                    monoCache[key] = now to res
+                    res
+                }
+            }
+
+            "get_person_bundle" -> {
+                val pid = optNullableInt(args, 0) ?: throw BangumiApiException("缺少人物 ID", 400)
+                val key = "p:$pid"
+                val now = System.currentTimeMillis()
+                val cached = monoCache[key]
+                if (cached != null && (now - cached.first < 600_000L)) {
+                    cached.second
+                } else {
+                    val res = api.getPersonBundle(pid)
+                    monoCache[key] = now to res
+                    res
+                }
+            }
+
+            "get_notifications" -> {
+                val limit = optNullableInt(args, 0) ?: 25
+                val unreadOnly = args.optBoolean(1, false)
+                api.getNotifications(limit, unreadOnly)
+            }
+
+            "clear_notifications" -> {
+                val idsArr = args.optJSONArray(0)
+                val ids = if (idsArr != null && idsArr.length() > 0) {
+                    (0 until idsArr.length()).map { idsArr.getInt(it) }
+                } else null
+                api.clearNotifications(ids)
+            }
+
             "create_timeline_say" -> {
                 val content = (optNullableString(args, 0) ?: "").trim()
                 if (content.isEmpty()) throw BangumiApiException("吐槽内容不能为空", 400)
                 if (!api.hasNextSessionCookie() && config.accessToken.isEmpty()) {
                     throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后再发吐槽。", 401)
                 }
-                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark")
+                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark" || config.theme == "amoled")
                 if (token.isNullOrBlank()) {
                     JSONObject().put("cancelled", true)
                 } else {
@@ -303,7 +363,7 @@ class AndroidBridge(
                 if (!api.hasNextSessionCookie() && config.accessToken.isEmpty()) {
                     throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后再发表回复。", 401)
                 }
-                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark")
+                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark" || config.theme == "amoled")
                 if (token.isNullOrBlank()) {
                     JSONObject().put("cancelled", true)
                 } else {
@@ -429,7 +489,7 @@ class AndroidBridge(
                 if (!api.hasNextSessionCookie() && config.accessToken.isEmpty()) {
                     throw BangumiApiException("请先在「我的 → 登录 Bangumi」登录后再回复好友动态。", 401)
                 }
-                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark")
+                val token = TurnstileDialog.requestTokenBlocking(activity, config.theme == "dark" || config.theme == "amoled")
                 if (token.isNullOrBlank()) {
                     JSONObject().put("cancelled", true)
                 } else {

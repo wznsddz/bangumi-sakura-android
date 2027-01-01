@@ -4,10 +4,32 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Cute plump rice-ball (Fantuan / Onigiri) silhouette -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M54,26 C60.5,26 67,33 64.4,42 C72.7,39.6 81.6,44.1 81.6,51.5 C81.6,58.6 74.2,64 65.6,61.9 C69.4,69.3 66.8,79.1 60,81.5 C53.5,83.9 46.4,79.4 45.2,71.4 C44,79.4 36.9,83.9 30.4,81.5 C23.6,79.1 21,69.3 24.8,61.9 C16.2,64 8.8,58.6 8.8,51.5 C8.8,44.1 17.7,39.6 26,42 C23.4,33 29.9,26 36.4,26 C42,26 48,30 54,26 Z" />
+        android:pathData="M54,27 C61,27 77,50 81,64 C84,74 77,81 66,81 L42,81 C31,81 24,74 27,64 C31,50 47,27 54,27 Z" />
+    <!-- Bottom nori seaweed wrap -->
     <path
-        android:fillColor="#F09199"
-        android:pathData="M54,48 A6,6 0 1,0 54,60 A6,6 0 1,0 54,48 Z" />
+        android:fillColor="#2D3338"
+        android:pathData="M39,65 L69,65 C71,65 72.5,66.5 72.5,68.5 L72.5,81 L35.5,81 L35.5,68.5 C35.5,66.5 37,65 39,65 Z" />
+    <!-- Kawaii eyes -->
+    <path
+        android:fillColor="#2B2226"
+        android:pathData="M45,51.5 A2.6,2.6 0 1,0 45,56.7 A2.6,2.6 0 1,0 45,51.5 Z" />
+    <path
+        android:fillColor="#2B2226"
+        android:pathData="M63,51.5 A2.6,2.6 0 1,0 63,56.7 A2.6,2.6 0 1,0 63,51.5 Z" />
+    <!-- Pink sakura blush cheeks -->
+    <path
+        android:fillColor="#F48E9B"
+        android:pathData="M38.5,56 A3.2,2.1 0 1,0 38.5,60.2 A3.2,2.1 0 1,0 38.5,56 Z" />
+    <path
+        android:fillColor="#F48E9B"
+        android:pathData="M69.5,56 A3.2,2.1 0 1,0 69.5,60.2 A3.2,2.1 0 1,0 69.5,56 Z" />
+    <!-- Tiny cute smile -->
+    <path
+        android:strokeColor="#2B2226"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:pathData="M51,57.2 Q54,60.2 57,57.2" />
 </vector>

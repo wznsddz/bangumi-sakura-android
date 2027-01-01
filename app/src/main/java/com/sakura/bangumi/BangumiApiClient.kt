@@ -743,6 +743,136 @@ class BangumiApiClient(
         }
     }
 
+    private fun normalizeP1Subject(s: JSONObject): JSONObject {
+        return JSONObject()
+            .put("id", s.optInt("id", 0))
+            .put("name", s.optString("name", ""))
+            .put("name_cn", s.optString("nameCN").ifEmpty { s.optString("name_cn") })
+            .put("type", s.optInt("type", 0))
+            .put("summary", s.optString("info").ifEmpty { s.optString("summary") })
+            .put("meta_tags", s.optJSONArray("metaTags") ?: JSONArray())
+            .put("rating", s.optJSONObject("rating") ?: JSONObject())
+            .put("images", s.optJSONObject("images") ?: JSONObject())
+    }
+
+    fun getTrendingSubjects(subjectType: Int = 2, limit: Int = 20, offset: Int = 0): JSONObject {
+        val url = buildUrl(
+            "$API_P1_BASE/trending/subjects",
+            mapOf(
+                "type" to subjectType.toString(),
+                "limit" to limit.coerceIn(1, 30).toString(),
+                "offset" to offset.coerceAtLeast(0).toString()
+            )
+        )
+        val raw = withRetry { requestJson("GET", url, auth = false) as JSONObject }
+        val arr = raw.optJSONArray("data") ?: JSONArray()
+        val normalized = JSONArray()
+        for (i in 0 until arr.length()) {
+            val entry = arr.optJSONObject(i) ?: continue
+            val s = entry.optJSONObject("subject") ?: entry
+            val obj = normalizeP1Subject(s)
+            if (entry.has("count")) obj.put("trend_count", entry.optInt("count", 0))
+            normalized.put(obj)
+        }
+        return JSONObject()
+            .put("data", normalized)
+            .put("total", raw.optInt("total", normalized.length()))
+    }
+
+    fun browseSubjects(
+        subjectType: Int = 2,
+        sort: String = "rank",
+        page: Int = 1,
+        year: Int? = null,
+        tag: String? = null
+    ): JSONObject {
+        val validSort = if (sort in setOf("rank", "trends", "collects", "date", "title")) sort else "rank"
+        val params = mutableMapOf(
+            "type" to subjectType.toString(),
+            "sort" to validSort,
+            "page" to page.coerceAtLeast(1).toString()
+        )
+        if (year != null && year in 1900..2100) params["year"] = year.toString()
+        if (!tag.isNullOrBlank()) params["tags"] = tag.trim()
+        val url = buildUrl("$API_P1_BASE/subjects", params)
+        val raw = withRetry { requestJson("GET", url, auth = false) as JSONObject }
+        val arr = raw.optJSONArray("data") ?: JSONArray()
+        val normalized = JSONArray()
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            normalized.put(normalizeP1Subject(s))
+        }
+        return JSONObject()
+            .put("data", normalized)
+            .put("total", raw.optInt("total", normalized.length()))
+    }
+
+    fun getCharacterBundle(charId: Int): JSONObject {
+        val infoFut = detailPool.submit<JSONObject> {
+            withRetry { requestJson("GET", "$API_V0_BASE/v0/characters/$charId", auth = false) as JSONObject }
+        }
+        val subjFut = detailPool.submit<JSONArray> {
+            try { withRetry { requestJson("GET", "$API_V0_BASE/v0/characters/$charId/subjects", auth = false) as? JSONArray ?: JSONArray() } }
+            catch (_: Exception) { JSONArray() }
+        }
+        val prsnFut = detailPool.submit<JSONArray> {
+            try { withRetry { requestJson("GET", "$API_V0_BASE/v0/characters/$charId/persons", auth = false) as? JSONArray ?: JSONArray() } }
+            catch (_: Exception) { JSONArray() }
+        }
+        return JSONObject()
+            .put("info", infoFut.get())
+            .put("subjects", subjFut.get())
+            .put("persons", prsnFut.get())
+    }
+
+    fun getPersonBundle(personId: Int): JSONObject {
+        val infoFut = detailPool.submit<JSONObject> {
+            withRetry { requestJson("GET", "$API_V0_BASE/v0/persons/$personId", auth = false) as JSONObject }
+        }
+        val subjFut = detailPool.submit<JSONArray> {
+            try { withRetry { requestJson("GET", "$API_V0_BASE/v0/persons/$personId/subjects", auth = false) as? JSONArray ?: JSONArray() } }
+            catch (_: Exception) { JSONArray() }
+        }
+        val charFut = detailPool.submit<JSONArray> {
+            try { withRetry { requestJson("GET", "$API_V0_BASE/v0/persons/$personId/characters", auth = false) as? JSONArray ?: JSONArray() } }
+            catch (_: Exception) { JSONArray() }
+        }
+        return JSONObject()
+            .put("info", infoFut.get())
+            .put("subjects", subjFut.get())
+            .put("characters", charFut.get())
+    }
+
+    fun getNotifications(limit: Int = 25, unreadOnly: Boolean = false): JSONObject {
+        val useCookie = hasNextSessionCookie()
+        if (!useCookie && config.accessToken.isEmpty()) {
+            throw BangumiApiException("查看通知需先配置 Token 或登录内置浏览器。", 401)
+        }
+        val params = mutableMapOf("limit" to limit.coerceIn(1, 40).toString())
+        if (unreadOnly) params["unread"] = "true"
+        val url = buildUrl("$API_P1_BASE/notify", params)
+        val raw = requestJson("GET", url, auth = true, useSessionCookie = useCookie)
+        return when (raw) {
+            is JSONObject -> raw
+            is JSONArray -> JSONObject().put("data", raw).put("total", raw.length())
+            else -> JSONObject().put("data", JSONArray()).put("total", 0)
+        }
+    }
+
+    fun clearNotifications(ids: List<Int>? = null): JSONObject {
+        val useCookie = hasNextSessionCookie()
+        if (!useCookie && config.accessToken.isEmpty()) {
+            throw BangumiApiException("请先登录或配置 Token。", 401)
+        }
+        val body = JSONObject()
+        if (!ids.isNullOrEmpty()) {
+            val arr = JSONArray()
+            ids.forEach { arr.put(it) }
+            body.put("id", arr)
+        }
+        return requestJson("POST", "$API_P1_BASE/clear-notify", body.toString(), auth = true, useSessionCookie = useCookie) as JSONObject
+    }
+
     fun createTimelineSay(content: String, turnstileToken: String): JSONObject {
         val useCookie = hasNextSessionCookie()
         if (!useCookie && config.accessToken.isEmpty()) {

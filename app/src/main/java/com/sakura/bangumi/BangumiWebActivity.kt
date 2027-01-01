@@ -54,13 +54,38 @@ class BangumiWebActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val config = AppConfig(this)
-        val isDark = config.theme == "dark"
-        val barBg = if (isDark) Color.parseColor("#1E181B") else Color.parseColor("#FFFFFF")
+        val isDark = config.theme == "dark" || config.theme == "amoled"
+        val barBg = when (config.theme) {
+            "amoled" -> Color.parseColor("#0A0A0C")
+            "dark" -> Color.parseColor("#1E181B")
+            else -> Color.parseColor("#FFFFFF")
+        }
         val barText = if (isDark) Color.parseColor("#F6EEF0") else Color.parseColor("#2A2024")
-        val dividerColor = if (isDark) Color.parseColor("#352A30") else Color.parseColor("#EEDEE2")
-        val accent = Color.parseColor("#F09199")
-        val pillBg = if (isDark) Color.parseColor("#3A252B") else Color.parseColor("#FCEBED")
-        val pillText = if (isDark) Color.parseColor("#FFBFC5") else Color.parseColor("#D35667")
+        val dividerColor = when (config.theme) {
+            "amoled" -> Color.parseColor("#222228")
+            "dark" -> Color.parseColor("#352A30")
+            "matcha" -> Color.parseColor("#DCEADC")
+            "sky" -> Color.parseColor("#DCE8F5")
+            else -> Color.parseColor("#EEDEE2")
+        }
+        val accent = when (config.theme) {
+            "matcha" -> Color.parseColor("#4FA673")
+            "sky" -> Color.parseColor("#4A9BE8")
+            else -> Color.parseColor("#F09199")
+        }
+        val pillBg = when (config.theme) {
+            "amoled" -> Color.parseColor("#2C1D22")
+            "dark" -> Color.parseColor("#3A252B")
+            "matcha" -> Color.parseColor("#E6F5EC")
+            "sky" -> Color.parseColor("#E6F2FD")
+            else -> Color.parseColor("#FCEBED")
+        }
+        val pillText = when (config.theme) {
+            "amoled", "dark" -> Color.parseColor("#FFBFC5")
+            "matcha" -> Color.parseColor("#2F7D50")
+            "sky" -> Color.parseColor("#256FC2")
+            else -> Color.parseColor("#D35667")
+        }
 
         @Suppress("DEPRECATION")
         window.statusBarColor = barBg

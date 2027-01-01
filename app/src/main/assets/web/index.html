@@ -11,18 +11,20 @@
     <!-- Top App Bar -->
     <header class="app-bar">
       <div class="app-bar-left">
-        <span class="sakura-dot">🌸</span>
+        <span class="sakura-dot">🍙</span>
         <h1 id="topbar-title">追番</h1>
       </div>
       <div class="app-bar-actions">
+        <button class="icon-btn icon-btn-badge" id="btn-notify" title="站内通知">🔔<span class="badge-dot" id="notify-dot" hidden></span></button>
         <button class="icon-btn" id="btn-quick-compose" title="发吐槽 / 写日志">✍️</button>
-        <button class="icon-btn" id="btn-theme-toggle" title="切换深浅主题">🌙</button>
+        <button class="icon-btn" id="btn-theme-toggle" title="切换主题">🌙</button>
         <button class="icon-btn" id="btn-refresh" title="刷新">↻</button>
       </div>
     </header>
 
     <!-- Scrollable Main Content -->
     <main class="main-scroll" id="main-scroll">
+      <div class="ptr-indicator" id="ptr-indicator">🌸 下拉刷新</div>
       <!-- TAB 1: 追番 -->
       <section class="tab-view active" id="view-collections">
         <div class="chip-scroll-row" id="subject-type-row">
@@ -43,6 +45,16 @@
             <button class="chip-tab" data-status="5">抛弃</button>
           </div>
           <button class="layout-toggle-btn" id="btn-toggle-layout" title="切换格子/卡片视图">格子</button>
+        </div>
+
+        <div class="col-tools-row" id="col-tools-row">
+          <button class="wd-pill" id="btn-only-unwatched">仅看未看</button>
+          <select class="mini-select" id="select-col-sort" title="排序方式">
+            <option value="default">默认排序</option>
+            <option value="unwatched">未看最多</option>
+            <option value="rate">评分最高</option>
+            <option value="progress">进度最多</option>
+          </select>
         </div>
 
         <div class="weekday-strip" id="collection-weekday-strip"></div>
@@ -97,10 +109,11 @@
         </div>
       </section>
 
-      <!-- TAB 4: 搜索 -->
+      <!-- TAB 4: 发现与搜索 -->
       <section class="tab-view" id="view-search">
         <div class="search-box">
           <input type="search" id="search-input" placeholder="搜索动画、书籍、游戏、音乐..." autocomplete="off" />
+          <button class="icon-btn" id="btn-search-clear" title="清空搜索" hidden style="width:32px;height:36px;">✕</button>
           <select id="search-type">
             <option value="">全部</option>
             <option value="2">动画</option>
@@ -111,9 +124,51 @@
           </select>
           <button class="btn-primary btn-sm" id="btn-search-go">搜</button>
         </div>
-        <div id="search-container" class="search-results"></div>
-        <div class="more-wrap" id="search-more-wrap" hidden>
-          <button class="btn-outline" id="btn-search-more">加载更多</button>
+
+        <div id="discover-panel">
+          <div class="chip-scroll-row" id="discover-sort-row">
+            <button class="chip active" data-dsort="trending">🔥 近期热门</button>
+            <button class="chip" data-dsort="rank">🏆 全站排名</button>
+            <button class="chip" data-dsort="trends">📈 热度榜</button>
+            <button class="chip" data-dsort="collects">❤️ 收藏榜</button>
+            <button class="chip" data-dsort="date">🆕 最新放送</button>
+          </div>
+          <div class="chip-scroll-row compact" id="discover-type-row" style="margin-bottom:6px;">
+            <button class="chip-tab active" data-dtype="2">动画</button>
+            <button class="chip-tab" data-dtype="1">书籍</button>
+            <button class="chip-tab" data-dtype="4">游戏</button>
+            <button class="chip-tab" data-dtype="3">音乐</button>
+            <button class="chip-tab" data-dtype="6">三次元</button>
+          </div>
+          <div class="chip-scroll-row compact" id="discover-year-row" hidden style="margin-bottom:8px;">
+            <button class="wd-pill active" data-dyear="">全部年份</button>
+            <button class="wd-pill" data-dyear="2026">2026</button>
+            <button class="wd-pill" data-dyear="2025">2025</button>
+            <button class="wd-pill" data-dyear="2024">2024</button>
+            <button class="wd-pill" data-dyear="2023">2023</button>
+            <button class="wd-pill" data-dyear="2022">2022</button>
+            <button class="wd-pill" data-dyear="2021">2021</button>
+            <button class="wd-pill" data-dyear="2020">2020</button>
+            <button class="wd-pill" data-dyear="2019">2019</button>
+            <button class="wd-pill" data-dyear="2015">2015</button>
+            <button class="wd-pill" data-dyear="2010">2010</button>
+          </div>
+          <div id="discover-tag-bar" class="subbar-row" hidden></div>
+          <div id="discover-container" class="search-results"></div>
+          <div class="more-wrap" id="discover-more-wrap" hidden>
+            <button class="btn-outline" id="btn-discover-more">加载更多</button>
+          </div>
+        </div>
+
+        <div id="search-results-panel" hidden>
+          <div class="subbar-row" style="margin-bottom:8px;">
+            <span class="muted" id="search-result-meta">搜索结果</span>
+            <button class="tl-meta-action" id="btn-back-discover">← 返回排行榜</button>
+          </div>
+          <div id="search-container" class="search-results"></div>
+          <div class="more-wrap" id="search-more-wrap" hidden>
+            <button class="btn-outline" id="btn-search-more">加载更多</button>
+          </div>
         </div>
       </section>
 
@@ -125,6 +180,14 @@
             <div class="profile-name" id="profile-name">未连接 Bangumi 账号</div>
             <div class="profile-sub" id="profile-sub">配置 Access Token 同步你的追番与好友动态</div>
           </div>
+        </div>
+
+        <div class="card-block" id="my-stats-card" hidden>
+          <div class="card-block-head">
+            <h3>📊 我的追番统计</h3>
+            <span class="muted" id="my-stats-sub">基于当前列表</span>
+          </div>
+          <div id="my-stats-body"></div>
         </div>
 
         <div class="card-block">
@@ -180,6 +243,9 @@
             <select class="field-input" id="select-theme">
               <option value="light">🌸 樱花粉浅色</option>
               <option value="dark">🌙 樱花粉深色</option>
+              <option value="amoled">🖤 纯黑 AMOLED</option>
+              <option value="matcha">🍙 饭团抹茶绿</option>
+              <option value="sky">🌊 晴空海盐蓝</option>
             </select>
           </div>
           <div class="form-row">
@@ -214,7 +280,7 @@
       </button>
       <button class="bnav-item" data-tab="search">
         <span class="bnav-icon">🔍</span>
-        <span>搜索</span>
+        <span>发现</span>
       </button>
       <button class="bnav-item" data-tab="settings">
         <span class="bnav-icon">👤</span>
@@ -306,6 +372,33 @@
         <button class="btn-pill-sakura btn-sm" id="btn-reader-send">发送</button>
       </div>
     </div>
+  </div>
+
+  <!-- Native Notifications Full Sheet -->
+  <div class="sheet-backdrop notify-backdrop" id="notify-backdrop" hidden></div>
+  <div class="full-sheet notify-sheet" id="notify-sheet" hidden>
+    <header class="detail-bar">
+      <button class="icon-btn" id="btn-notify-close" title="返回">←</button>
+      <h2>🔔 站内通知</h2>
+      <div class="detail-bar-right">
+        <button class="btn-soft btn-xs" id="btn-notify-clear">全部已读</button>
+        <button class="icon-btn" id="btn-notify-web" title="网页查看">🌐</button>
+      </div>
+    </header>
+    <div class="detail-scroll" id="notify-body"></div>
+  </div>
+
+  <!-- Native Character / Person (CV/Staff) Full Sheet -->
+  <div class="sheet-backdrop mono-backdrop" id="mono-backdrop" hidden></div>
+  <div class="full-sheet mono-sheet" id="mono-sheet" hidden>
+    <header class="detail-bar">
+      <button class="icon-btn" id="btn-mono-close" title="返回">←</button>
+      <h2 id="mono-title">角色 / 人物</h2>
+      <div class="detail-bar-right">
+        <button class="icon-btn" id="btn-mono-web" title="内置窗口打开">🌐</button>
+      </div>
+    </header>
+    <div class="detail-scroll" id="mono-body"></div>
   </div>
 
   <!-- Image Lightbox -->

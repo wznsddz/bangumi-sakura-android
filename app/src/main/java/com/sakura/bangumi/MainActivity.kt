@@ -111,8 +111,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun applySystemBars(theme: String) {
-        val isDark = theme == "dark"
-        val barColor = if (isDark) Color.parseColor("#1E181B") else Color.parseColor("#FFFFFF")
+        val isDark = theme == "dark" || theme == "amoled"
+        val barColor = when (theme) {
+            "amoled" -> Color.parseColor("#0A0A0C")
+            "dark" -> Color.parseColor("#1E181B")
+            else -> Color.parseColor("#FFFFFF")
+        }
         rootContainer.setBackgroundColor(barColor)
         @Suppress("DEPRECATION")
         window.statusBarColor = barColor

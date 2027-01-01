@@ -11,7 +11,7 @@ class AppConfig(context: Context) {
     companion object {
         const val DEFAULT_USER_AGENT = "bangumi-sakura-android/1.0.0 (https://bgm.tv)"
         val ALLOWED_DOMAINS = setOf("bgm.tv", "bangumi.tv", "chii.in")
-        val ALLOWED_THEMES = setOf("light", "dark")
+        val ALLOWED_THEMES = setOf("light", "dark", "amoled", "matcha", "sky")
         val ALLOWED_LAYOUTS = setOf("board", "grid")
     }
 

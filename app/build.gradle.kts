@@ -11,8 +11,8 @@ android {
         applicationId = "com.sakura.bangumi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.4.0"
+        versionCode = 20
+        versionName = "2.0.0"
     }
 
     val ksFilePath = System.getenv("SIGNING_KEYSTORE_FILE")
