@@ -471,9 +471,10 @@ class BangumiApiClient(
             else -> JSONArray()
         }
         val out = JSONArray()
+        val fallbackUser = if (mode == "me") config.cachedUser else null
         for (i in 0 until arr.length()) {
             val it = arr.optJSONObject(i) ?: continue
-            out.put(normalizeTimelineItem(it, config.domain))
+            out.put(normalizeTimelineItem(it, config.domain, fallbackUser))
         }
         return out
     }
@@ -621,11 +622,15 @@ class BangumiApiClient(
         return out
     }
 
-    private fun normalizeTimelineItem(item: JSONObject, domain: String): JSONObject {
+    private fun normalizeTimelineItem(
+        item: JSONObject,
+        domain: String,
+        fallbackUser: JSONObject? = null
+    ): JSONObject {
         val cat = item.optInt("cat", 0)
         val subType = item.optInt("type", 0)
         val memo = item.optJSONObject("memo") ?: JSONObject()
-        val user = item.optJSONObject("user") ?: JSONObject()
+        val user = item.optJSONObject("user") ?: fallbackUser ?: JSONObject()
         val itemId = item.optLong("id", 0L)
         val username = user.optString("username").ifEmpty { user.optString("id") }
         val avatar = user.optJSONObject("avatar")
