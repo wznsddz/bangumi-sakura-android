@@ -24,12 +24,16 @@ jobs:
           gradle-version: '8.7'
 
       - name: Decode Fixed Signing Keystore
-        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
-          echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/bangumi-sakura.p12"
-          echo "SIGNING_KEYSTORE_FILE=${{ runner.temp }}/bangumi-sakura.p12" >> "$GITHUB_ENV"
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/bangumi-sakura.p12"
+            echo "SIGNING_KEYSTORE_FILE=${{ runner.temp }}/bangumi-sakura.p12" >> "$GITHUB_ENV"
+            echo "Fixed signing keystore decoded."
+          else
+            echo "No fixed keystore secret configured; falling back to default debug keystore."
+          fi
 
       - name: Build Signed APK
         env:
