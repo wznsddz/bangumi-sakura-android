@@ -43,11 +43,11 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK for easy download
-        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/BangumiSakura-android.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/BangumiFantuan-android.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BangumiSakura-APK
-          path: app/build/outputs/apk/debug/BangumiSakura-android.apk
+          name: BangumiFantuan-APK
+          path: app/build/outputs/apk/debug/BangumiFantuan-android.apk
           retention-days: 30

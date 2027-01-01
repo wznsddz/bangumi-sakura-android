@@ -1,4 +1,4 @@
-# Bangumi 樱花 — 独立安卓客户端 (Android APK)
+# Bangumi 饭团 — 独立安卓客户端 (Android APK)
 
 原生 **Kotlin + OkHttp + 内置 WebView** 打造的独立 Bangumi 安卓 App，无需依赖电脑开机，手机独立运行：
 
@@ -16,7 +16,7 @@
 
 1. 在 GitHub 上新建一个仓库（**Private 私有仓库即可**，免费账号自带 GitHub Actions 额度）。
 2. 将整个 `bangumi-android` 目录里的所有文件（**务必包含 `.github/workflows/build-apk.yml`**）上传或推送到该仓库的 `main` 分支。
-3. 打开仓库顶部的 **Actions** 页面 → 等待 `Build Android APK` 工作流跑完（约 2 分钟）→ 在最下方 **Artifacts** 区域下载 **`BangumiSakura-APK`**，解压后把 `BangumiSakura-android.apk` 发到安卓手机直接安装即可。
+3. 打开仓库顶部的 **Actions** 页面 → 等待 `Build Android APK` 工作流跑完（约 2 分钟）→ 在最下方 **Artifacts** 区域下载 **`BangumiFantuan-APK`**，解压后把 `BangumiFantuan-android.apk` 发到安卓手机直接安装即可。
 
 > 提示：你也可以随时在 Actions 页面手动点 **Run workflow** 重新触发打包。
 

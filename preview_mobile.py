@@ -47,7 +47,7 @@ def main() -> None:
 
     bg_color = "#151113" if store.config.theme == "dark" else "#FAF6F7"
     win = webview.create_window(
-        title="Bangumi 樱花 (安卓版预览)",
+        title="Bangumi 饭团 (安卓版预览)",
         url=str(index_file),
         js_api=bridge,
         width=412,
